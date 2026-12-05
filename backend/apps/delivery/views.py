@@ -13,6 +13,7 @@ from apps.orders.models import Order
 from common.exceptions import (
     DeliveryPartnerNotFoundError,
     InvalidBatchOperationError,
+    OrderNotFoundError,
     SlotNotAvailableError,
     ZoneNotServiceableError,
 )
@@ -25,7 +26,12 @@ from .serializers import (
     OrderStatusUpdateSerializer,
     SlotReservationSerializer,
 )
-from .services.pooling_service import release_batch, run_batch_matching
+from .services.pooling_service import (
+    assign_express_order,
+    release_batch,
+    run_batch_matching,
+    update_delivery_order_status,
+)
 from .services.pricing_service import calculate_delivery_quote
 from .services.slot_service import get_available_slots, reserve_slot_capacity
 from .services.zone_service import get_serviceable_zone
@@ -261,6 +267,28 @@ class AdminReleaseBatchView(APIView):
         }, status=status.HTTP_200_OK)
 
 
+class AdminDispatchExpressOrderView(APIView):
+    # Assigns a delivery partner directly to an express order
+    permission_classes = [IsDispatcherOrAdmin]
+
+    def post(self, request, pk):
+        serializer = BatchReleaseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        partner_id = serializer.validated_data['delivery_partner_id']
+
+        try:
+            order = assign_express_order(order_id=pk, delivery_partner_id=partner_id, actor=request.user)
+        except (OrderNotFoundError, InvalidBatchOperationError, DeliveryPartnerNotFoundError) as e:
+            return Response({'error': str(e)}, status=getattr(e, 'status_code', status.HTTP_400_BAD_REQUEST))
+
+        return Response({
+            'message': f"Express Order #{order.id} dispatched to partner #{partner_id}.",
+            'order_id': order.id,
+            'order_status': order.status,
+            'assigned_partner_id': partner_id,
+        }, status=status.HTTP_200_OK)
+
+
 class DeliveryMyBatchesView(APIView):
     # Returns batches assigned to the current delivery partner
     permission_classes = [IsDeliveryPartnerUser]
@@ -277,7 +305,7 @@ class DeliveryMyBatchesView(APIView):
 
 
 class DeliveryOrderStatusUpdateView(APIView):
-    # Updates order status during delivery
+    # Updates order status during delivery (supports both pooled and express orders)
     permission_classes = [IsDeliveryPartnerUser]
 
     def patch(self, request, pk):
@@ -289,69 +317,35 @@ class DeliveryOrderStatusUpdateView(APIView):
         cur_lat = serializer.validated_data.get('current_lat')
         cur_lng = serializer.validated_data.get('current_lng')
 
-        with transaction.atomic():
-            try:
-                pooled_order = PooledOrder.objects.select_for_update().select_related(
-                    'order', 'batch'
-                ).get(order_id=pk)
-            except PooledOrder.DoesNotExist:
-                return Response(
-                    {'error': f"Order #{pk} is not part of any pooled batch."},
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            if not request.user.is_staff and pooled_order.batch.delivery_partner != request.user:
-                return Response(
-                    {'error': "You are not assigned to deliver this order."},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-            order = pooled_order.order
-            pooled_order.status = new_status
-
-            if new_status == PooledOrder.STATUS_PICKED_UP:
-                order.status = Order.STATUS_DISPATCHED
-                pooled_order.batch.status = DeliveryBatch.STATUS_IN_TRANSIT
-                pooled_order.batch.save(update_fields=['status', 'updated_at'])
-
-            elif new_status == PooledOrder.STATUS_DELIVERED:
-                pooled_order.delivered_at = timezone.now()
-                order.status = Order.STATUS_DELIVERED
-
-                if order.payment_method == Order.PAYMENT_METHOD_COD and hasattr(order, 'payment'):
-                    order.payment.mark_cod_collected(collected_by=request.user.username)
-
-            elif new_status == PooledOrder.STATUS_FAILED:
-                order.cancellation_reason = notes or "Delivery attempt failed."
-
-            pooled_order.save(update_fields=['status', 'delivered_at'] if new_status == PooledOrder.STATUS_DELIVERED else ['status'])
-            order.save(update_fields=['status', 'cancellation_reason', 'updated_at'])
-
-            DeliveryEvent.objects.create(
-                order=order,
-                batch=pooled_order.batch,
-                status=new_status,
-                actor=request.user,
-                notes=notes
+        try:
+            result = update_delivery_order_status(
+                order_id=pk,
+                actor_user=request.user,
+                new_status=new_status,
+                notes=notes,
+                cur_lat=cur_lat,
+                cur_lng=cur_lng,
             )
+        except OrderNotFoundError as e:
+            return Response({'error': str(e)}, status=status.HTTP_404_NOT_FOUND)
+        except InvalidBatchOperationError as e:
+            err_msg = str(e)
+            lower_msg = err_msg.lower()
+            if 'not assigned' in lower_msg:
+                code = status.HTTP_403_FORBIDDEN
+            elif 'not part of any pooled batch' in lower_msg:
+                code = status.HTTP_404_NOT_FOUND
+            else:
+                code = status.HTTP_400_BAD_REQUEST
+            return Response({'error': err_msg}, status=code)
 
-            if cur_lat and cur_lng and hasattr(request.user, 'delivery_partner_profile'):
-                profile = request.user.delivery_partner_profile
-                profile.current_lat = cur_lat
-                profile.current_lng = cur_lng
-                profile.save(update_fields=['current_lat', 'current_lng', 'updated_at'])
-
-            remaining = pooled_order.batch.pooled_orders.exclude(status=PooledOrder.STATUS_DELIVERED).count()
-            if remaining == 0:
-                pooled_order.batch.status = DeliveryBatch.STATUS_COMPLETED
-                pooled_order.batch.save(update_fields=['status', 'updated_at'])
-
+        order = result['order']
         return Response({
             'message': f"Order #{pk} status updated to {new_status}.",
             'order_id': order.id,
             'order_status': order.status,
-            'pooled_status': pooled_order.status,
-            'batch_status': pooled_order.batch.status,
+            'pooled_status': result['pooled_status'],
+            'batch_status': result['batch_status'],
         }, status=status.HTTP_200_OK)
 
 

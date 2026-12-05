@@ -1,3 +1,4 @@
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import models
 from django.conf import settings
 from decimal import Decimal
@@ -16,6 +17,13 @@ class Order(models.Model):
     STATUS_PACKING = STATUS_PREPARING
     STATUS_READY = STATUS_READY_FOR_POOLING
     STATUS_IN_TRANSIT = STATUS_DISPATCHED
+
+    CANCELLABLE_STATUSES = (
+        STATUS_PENDING_PAYMENT,
+        STATUS_CONFIRMED,
+        STATUS_PREPARING,
+        STATUS_READY_FOR_POOLING,
+    )
 
     STATUS_CHOICES = [
         (STATUS_PENDING_PAYMENT, 'Pending Payment'),
@@ -96,6 +104,18 @@ class Order(models.Model):
             and not hasattr(self, 'pooled_order')
         )
 
+    @property
+    def is_cancellable(self):
+        if self.status not in self.CANCELLABLE_STATUSES:
+            return False
+        try:
+            pooled = self.pooled_order
+        except ObjectDoesNotExist:
+            pooled = None
+        if pooled and pooled.batch.status != 'DRAFT':
+            return False
+        return True
+
     def __str__(self):
         return f"Order #{self.id} - {self.customer.username} (₹{self.total}) [{self.get_status_display()}]"
 
@@ -113,6 +133,18 @@ class OrderItem(models.Model):
         if not self.total_price:
             self.total_price = self.unit_price_snapshot * self.quantity
         super().save(*args, **kwargs)
+
+    @property
+    def is_cancellable(self):
+        if self.status not in self.CANCELLABLE_STATUSES:
+            return False
+        try:
+            pooled = self.pooled_order
+        except ObjectDoesNotExist:
+            pooled = None
+        if pooled and pooled.batch.status != 'DRAFT':
+            return False
+        return True
 
     def __str__(self):
         return f"{self.quantity}x {self.product_name_snapshot} in Order #{self.order.id} @ ₹{self.unit_price_snapshot}"

@@ -23,6 +23,67 @@
         </div>
     </div>
 
+    <!-- Assigned Express Direct Deliveries -->
+    {% if express_orders %}
+    <div style="background: white; border-radius: 20px; padding: 22px; box-shadow: 0 4px 18px rgba(0,0,0,0.05); margin-bottom: 25px; border-top: 4px solid #f59e0b;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid #f1f5f9; padding-bottom: 14px; margin-bottom: 16px;">
+            <div>
+                <span style="font-size: 12px; font-weight: 800; color: #b45309; text-transform: uppercase;">Priority Direct</span>
+                <h2 style="margin: 2px 0 0; font-size: 19px; color: var(--primary);">⚡ Express Direct Deliveries ({{ express_orders|length }})</h2>
+            </div>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+            {% for eo in express_orders %}
+            <div style="border: 1.5px solid #fde68a; background: #fffbeb; border-radius: 14px; padding: 16px;">
+                <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px;">
+                    <div>
+                        <h4 style="margin: 0; font-size: 15px; color: #1e293b;">Express Order #{{ eo.id }}</h4>
+                        <div style="font-size: 12px; color: #64748b;">
+                            Customer: <strong>{{ eo.customer.username }}</strong> • {{ eo.customer.phone|default:'Phone on app' }}
+                        </div>
+                    </div>
+                    <span style="font-size: 11px; font-weight: 800; padding: 3px 8px; border-radius: 6px; text-transform: uppercase; background: #fef3c7; color: #92400e;">
+                        {{ eo.get_status_display }}
+                    </span>
+                </div>
+
+                <div style="background: rgba(255,255,255,0.8); padding: 10px 12px; border-radius: 8px; font-size: 13px; color: #334155; margin-bottom: 12px; line-height: 1.4;">
+                    <strong>🏠 Delivery Address:</strong><br>
+                    {% if eo.address_snapshot %}
+                        {{ eo.address_snapshot.street_address }},
+                        {{ eo.address_snapshot.city|default:'Pune' }} - PIN: <strong>{{ eo.address_snapshot.postal_code }}</strong>
+                    {% else %}
+                        Address details attached to Order record
+                    {% endif %}
+                </div>
+
+                <div style="display: flex; justify-content: space-between; font-size: 12.5px; color: #64748b; margin-bottom: 14px;">
+                    <span>📦 {{ eo.items.count }} Grocery items</span>
+                    <span>Payment: <strong style="color: {% if eo.payment_method == 'COD' %}#d97706{% else %}#16a34a{% endif %};">{{ eo.get_payment_method_display }} (₹{{ eo.total }})</strong></span>
+                </div>
+
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    {% if eo.status != 'in_transit' %}
+                    <button onclick="updateRiderOrderStatus({{ eo.id }}, 'PICKED_UP')" style="flex: 1; background: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 10px; border-radius: 8px; font-weight: 700; font-size: 13px; cursor: pointer;">
+                        📦 Mark Picked Up
+                    </button>
+                    {% endif %}
+
+                    <button onclick="updateRiderOrderStatus({{ eo.id }}, 'DELIVERED')" style="flex: 1.5; background: #00d68f; color: #0a2540; border: none; padding: 10px; border-radius: 8px; font-weight: 900; font-size: 13px; cursor: pointer; box-shadow: 0 2px 8px rgba(0,214,143,0.3);">
+                        ✅ Confirm Delivered
+                    </button>
+
+                    <button onclick="reportFailedDelivery({{ eo.id }})" style="background: #fee2e2; color: #b91c1c; border: 1px solid #fecaca; padding: 10px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; cursor: pointer;">
+                        ⚠️ Failed
+                    </button>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
     <!-- Active Batches Container -->
     {% if batches %}
         {% for batch in batches %}
@@ -117,7 +178,7 @@
 
         </div>
         {% endfor %}
-    {% else %}
+    {% elif not express_orders %}
         <!-- Empty Fleet State -->
         <div style="background: white; border-radius: 20px; padding: 50px 20px; text-align: center; box-shadow: 0 4px 18px rgba(0,0,0,0.04);">
             <div style="font-size: 55px; margin-bottom: 15px;">🚴</div>

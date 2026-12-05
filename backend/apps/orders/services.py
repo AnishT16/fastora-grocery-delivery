@@ -4,8 +4,9 @@ from django.utils import timezone
 import uuid
 
 from .models import Order, OrderItem
-from apps.accounts.models import Address
-from apps.delivery.models import DeliveryZone
+from apps.accounts.models import Address, User
+from apps.delivery.models import DeliveryBatch, DeliveryEvent, DeliveryZone, PooledOrder
+from apps.delivery.services.pooling_service import sync_partner_availability
 from apps.delivery.services.pricing_service import calculate_delivery_quote
 from apps.delivery.services.slot_service import reserve_slot_capacity, release_slot_capacity
 from apps.inventory.services import reserve_stock, release_stock
@@ -180,65 +181,86 @@ def create_order_from_cart(user, cart, address_id, delivery_option, slot_id=None
 
 
 def cancel_order(order_id, user, reason="Customer requested cancellation"):
-    # cancel order and roll back stock and slot capacity
+    # Cancel pre-dispatch order, unlink DRAFT batch, and restore stock, slot, and payment state
+    clean_reason = (reason or "").strip() or "Customer requested cancellation"
+
     with transaction.atomic():
         try:
             order = Order.objects.select_for_update().get(id=order_id)
         except Order.DoesNotExist:
             raise OrderNotFoundError(f"Order #{order_id} does not exist.")
 
-        is_owner = (order.customer == user)
-        is_staff = bool(user and (user.is_staff or user.is_dispatcher()))
-        if not (is_owner or is_staff):
+        if not user or not getattr(user, 'is_authenticated', False):
+            raise PermissionDenied("Authentication required to cancel this order.")
+
+        is_owner = (order.customer_id == user.id)
+        is_staff_or_dispatcher = bool(user.is_staff or (hasattr(user, 'is_dispatcher') and user.is_dispatcher()))
+        if not (is_owner or is_staff_or_dispatcher):
             raise PermissionDenied("You do not have permission to cancel this order.")
 
-        if order.status in [Order.STATUS_DISPATCHED, Order.STATUS_DELIVERED]:
+        if order.status not in Order.CANCELLABLE_STATUSES:
             raise InvalidOrderOperationError(
                 f"Cannot cancel Order #{order_id}: order is already {order.get_status_display()}."
             )
-        if order.status == Order.STATUS_CANCELLED:
-            return order
 
-        # return reserved inventory
-        for item in order.items.select_related('product').all():
-            release_stock(product_id=item.product.id, quantity=item.quantity)
+        # Unlink from DRAFT delivery batch and re-sequence; block customer cancellation if batch is released
+        pooled_order = PooledOrder.objects.select_for_update().filter(order=order).first()
+        batch_partner = None
+        if pooled_order:
+            batch = DeliveryBatch.objects.select_for_update().get(id=pooled_order.batch_id)
+            if batch.status != DeliveryBatch.STATUS_DRAFT and not is_staff_or_dispatcher:
+                raise InvalidOrderOperationError(
+                    f"Cannot cancel Order #{order_id}: delivery batch #{batch.id} has already been {batch.get_status_display().lower()}."
+                )
+            batch_partner = batch.delivery_partner
+            pooled_order.delete()
 
-        # return slot booking capacity
-        if order.delivery_slot:
-            release_slot_capacity(order.delivery_slot.id)
-
-        # remove from delivery batch if already assigned
-        if hasattr(order, 'pooled_order') and order.pooled_order:
-            batch = order.pooled_order.batch
-            order.pooled_order.delete()
-
-            remaining_pooled = batch.pooled_orders.order_by('sequence').all()
+            remaining_pooled = batch.pooled_orders.order_by('sequence', 'id')
             for idx, p in enumerate(remaining_pooled, start=1):
                 if p.sequence != idx:
                     p.sequence = idx
                     p.save(update_fields=['sequence'])
 
-        # update payment status to refunded if online
-        if hasattr(order, 'payment') and order.payment:
-            payment = order.payment
+        # Return reserved inventory
+        for item in order.items.select_related('product').all():
+            release_stock(product_id=item.product_id, quantity=item.quantity)
+
+        # Return slot booking capacity (re-opens FULL slot if before cutoff)
+        if order.delivery_slot_id:
+            release_slot_capacity(order.delivery_slot_id)
+
+        # Mark completed online payment as REFUND_PENDING or cancel pending/COD_PENDING payment
+        payment = Payment.objects.select_for_update().filter(order=order).first()
+        if payment:
             if payment.status == Payment.STATUS_SUCCESS:
-                refund_ref = f"REFUND_{order.id}_{uuid.uuid4().hex[:8].upper()}"
-                payment.mark_refunded(refund_ref=refund_ref, reason=reason)
+                payment.mark_refund_pending(reason=clean_reason)
             elif payment.status in [Payment.STATUS_PENDING, Payment.STATUS_COD_PENDING]:
-                payment.status = Payment.STATUS_REFUNDED
-                payment.save(update_fields=['status', 'updated_at'])
+                payment.status = Payment.STATUS_FAILED
+                gateway_resp = dict(payment.gateway_response or {})
+                gateway_resp['cancelled_reason'] = clean_reason
+                gateway_resp['cancelled_at'] = timezone.now().isoformat()
+                payment.gateway_response = gateway_resp
+                payment.save(update_fields=['status', 'gateway_response', 'updated_at'])
 
         order.status = Order.STATUS_CANCELLED
-        order.cancellation_reason = reason
+        order.cancellation_reason = clean_reason
         order.save(update_fields=['status', 'cancellation_reason', 'updated_at'])
 
-        # record delivery event
-        from apps.delivery.models import DeliveryEvent
+        if batch_partner:
+            sync_partner_availability(batch_partner)
+        assigned_partner_id = (order.pricing_rule_snapshot or {}).get('assigned_partner_id')
+        if assigned_partner_id:
+            express_partner = User.objects.filter(id=assigned_partner_id).first()
+            if express_partner:
+                sync_partner_availability(express_partner)
+
         DeliveryEvent.objects.create(
             order=order,
+            batch=None,
             status=Order.STATUS_CANCELLED,
-            actor=user if user.is_authenticated else None,
-            notes=reason
+            actor=user,
+            notes=clean_reason,
         )
 
+        order.refresh_from_db()
         return order

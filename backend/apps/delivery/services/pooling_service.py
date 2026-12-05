@@ -1,11 +1,15 @@
 import math
+import uuid
 from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import User
+from apps.inventory.services import confirm_stock_deduction, release_stock
 from apps.orders.models import Order
-from ..models import DeliveryZone, DeliveryBatch, PooledOrder
-from common.exceptions import InvalidBatchOperationError, DeliveryPartnerNotFoundError
+from apps.payment.models import Payment
+from ..models import DeliveryZone, DeliveryBatch, PooledOrder, DeliveryPartner, DeliveryEvent
+from .slot_service import release_slot_capacity
+from common.exceptions import InvalidBatchOperationError, DeliveryPartnerNotFoundError, OrderNotFoundError
 
 
 def _calculate_distance(lat1, lng1, lat2, lng2):
@@ -163,4 +167,219 @@ def release_batch(batch_id, delivery_partner_id):
                 pooled.order.status = Order.STATUS_READY
                 pooled.order.save(update_fields=['status', 'updated_at'])
 
+        sync_partner_availability(partner)
         return batch
+
+
+def sync_partner_availability(partner_user):
+    """Keep DeliveryPartner.availability_status aligned with active batches or express deliveries."""
+    if not partner_user:
+        return None
+    partner_profile = DeliveryPartner.objects.filter(user=partner_user).first()
+    if not partner_profile or partner_profile.availability_status == DeliveryPartner.STATUS_OFFLINE:
+        return partner_profile
+
+    has_active_batch = DeliveryBatch.objects.filter(
+        delivery_partner=partner_user,
+        status__in=[DeliveryBatch.STATUS_RELEASED, DeliveryBatch.STATUS_IN_TRANSIT],
+    ).exists()
+
+    has_active_express = Order.objects.filter(
+        delivery_option__in=[Order.DELIVERY_EXPRESS, 'EXPRESS'],
+        status__in=[Order.STATUS_READY_FOR_POOLING, Order.STATUS_DISPATCHED],
+        pricing_rule_snapshot__assigned_partner_id=partner_user.id,
+    ).exists()
+
+    target_status = DeliveryPartner.STATUS_BUSY if (has_active_batch or has_active_express) else DeliveryPartner.STATUS_AVAILABLE
+    if partner_profile.availability_status != target_status:
+        partner_profile.availability_status = target_status
+        partner_profile.save(update_fields=['availability_status', 'updated_at'])
+    return partner_profile
+
+
+def assign_express_order(order_id, delivery_partner_id, actor=None):
+    """Assign an express order to a delivery partner and mark it ready for pickup."""
+    try:
+        partner = User.objects.get(id=delivery_partner_id, role=User.ROLE_DELIVERY_PARTNER)
+    except User.DoesNotExist:
+        raise DeliveryPartnerNotFoundError(
+            f"Delivery partner with User ID #{delivery_partner_id} not found or is not a delivery partner."
+        )
+
+    with transaction.atomic():
+        try:
+            order = Order.objects.select_for_update().get(id=order_id)
+        except Order.DoesNotExist:
+            raise OrderNotFoundError(f"Order #{order_id} does not exist.")
+
+        if str(order.delivery_option).lower() != Order.DELIVERY_EXPRESS:
+            raise InvalidBatchOperationError(
+                f"Order #{order_id} is not an Express delivery order."
+            )
+
+        if order.status not in [Order.STATUS_CONFIRMED, Order.STATUS_PREPARING, Order.STATUS_READY_FOR_POOLING]:
+            raise InvalidBatchOperationError(
+                f"Cannot dispatch Express Order #{order_id}: current status is '{order.status}'."
+            )
+
+        snapshot = dict(order.pricing_rule_snapshot or {})
+        snapshot['assigned_partner_id'] = partner.id
+        snapshot['assigned_partner_username'] = partner.username
+        order.pricing_rule_snapshot = snapshot
+        order.status = Order.STATUS_READY_FOR_POOLING
+        order.save(update_fields=['pricing_rule_snapshot', 'status', 'updated_at'])
+
+        DeliveryEvent.objects.create(
+            order=order,
+            batch=None,
+            status='EXPRESS_ASSIGNED',
+            actor=actor,
+            notes=f"Express order assigned to Delivery Partner {partner.username} (#{partner.id})"
+        )
+
+        sync_partner_availability(partner)
+        return order
+
+
+def _finalize_failed_order(order, notes=''):
+    """Release reserved inventory, slot capacity, and update payment on delivery failure."""
+    if order.status in [Order.STATUS_CANCELLED, Order.STATUS_DELIVERED]:
+        return
+
+    for item in order.items.select_related('product').all():
+        release_stock(product_id=item.product_id, quantity=item.quantity)
+
+    if order.delivery_slot_id:
+        release_slot_capacity(order.delivery_slot_id)
+
+    reason = notes or "Delivery attempt failed."
+    order.status = Order.STATUS_CANCELLED
+    order.cancellation_reason = reason
+
+    if hasattr(order, 'payment') and order.payment:
+        payment = order.payment
+        if payment.status == Payment.STATUS_SUCCESS:
+            refund_ref = f"REFUND_{order.id}_{uuid.uuid4().hex[:8].upper()}"
+            payment.mark_refunded(refund_ref=refund_ref, reason=reason)
+        elif payment.status in [Payment.STATUS_PENDING, Payment.STATUS_COD_PENDING]:
+            payment.status = Payment.STATUS_FAILED
+            payment.save(update_fields=['status', 'updated_at'])
+
+
+def _finalize_delivered_order(order, actor_user):
+    """Permanently deduct reserved inventory and mark COD payments collected."""
+    if order.status != Order.STATUS_DELIVERED:
+        for item in order.items.select_related('product').all():
+            confirm_stock_deduction(product_id=item.product_id, quantity=item.quantity)
+
+    order.status = Order.STATUS_DELIVERED
+
+    if order.payment_method == Order.PAYMENT_METHOD_COD and hasattr(order, 'payment') and order.payment:
+        order.payment.mark_cod_collected(collected_by=actor_user.username)
+
+
+def update_delivery_order_status(order_id, actor_user, new_status, notes='', cur_lat=None, cur_lng=None):
+    """Update delivery status for either a pooled batch order or an assigned express order."""
+    with transaction.atomic():
+        pooled_order = PooledOrder.objects.select_for_update().select_related(
+            'order', 'batch'
+        ).filter(order_id=order_id).first()
+
+        if pooled_order:
+            if not actor_user.is_staff and pooled_order.batch.delivery_partner != actor_user:
+                raise InvalidBatchOperationError("You are not assigned to deliver this order.")
+
+            order = Order.objects.select_for_update().get(id=order_id)
+            if order.status in [Order.STATUS_CANCELLED, Order.STATUS_DELIVERED]:
+                raise InvalidBatchOperationError(
+                    f"Order #{order_id} is already {order.status} and cannot transition to {new_status}."
+                )
+            pooled_order.status = new_status
+
+            if new_status == PooledOrder.STATUS_PICKED_UP:
+                order.status = Order.STATUS_DISPATCHED
+                pooled_order.batch.status = DeliveryBatch.STATUS_IN_TRANSIT
+                pooled_order.batch.save(update_fields=['status', 'updated_at'])
+
+            elif new_status == PooledOrder.STATUS_DELIVERED:
+                pooled_order.delivered_at = timezone.now()
+                _finalize_delivered_order(order, actor_user)
+
+            elif new_status == PooledOrder.STATUS_FAILED:
+                _finalize_failed_order(order, notes=notes)
+
+            pooled_order.save(
+                update_fields=['status', 'delivered_at'] if new_status == PooledOrder.STATUS_DELIVERED else ['status']
+            )
+            order.save(update_fields=['status', 'cancellation_reason', 'updated_at'])
+
+            DeliveryEvent.objects.create(
+                order=order,
+                batch=pooled_order.batch,
+                status=new_status,
+                actor=actor_user,
+                notes=notes
+            )
+
+            remaining = pooled_order.batch.pooled_orders.exclude(
+                status__in=[PooledOrder.STATUS_DELIVERED, PooledOrder.STATUS_FAILED]
+            ).count()
+            if remaining == 0:
+                pooled_order.batch.status = DeliveryBatch.STATUS_COMPLETED
+                pooled_order.batch.save(update_fields=['status', 'updated_at'])
+
+            partner_user = pooled_order.batch.delivery_partner or actor_user
+            batch_status = pooled_order.batch.status
+            pooled_status = pooled_order.status
+        else:
+            try:
+                order = Order.objects.select_for_update().get(id=order_id)
+            except Order.DoesNotExist:
+                raise OrderNotFoundError(f"Order #{order_id} does not exist.")
+
+            if str(order.delivery_option).lower() != Order.DELIVERY_EXPRESS:
+                raise InvalidBatchOperationError(f"Order #{order_id} is not part of any pooled batch.")
+
+            assigned_partner_id = (order.pricing_rule_snapshot or {}).get('assigned_partner_id')
+            if not actor_user.is_staff and assigned_partner_id != actor_user.id:
+                raise InvalidBatchOperationError("You are not assigned to deliver this express order.")
+
+            if order.status in [Order.STATUS_CANCELLED, Order.STATUS_DELIVERED]:
+                raise InvalidBatchOperationError(
+                    f"Order #{order_id} is already {order.status} and cannot transition to {new_status}."
+                )
+
+            if new_status == PooledOrder.STATUS_PICKED_UP:
+                order.status = Order.STATUS_DISPATCHED
+            elif new_status == PooledOrder.STATUS_DELIVERED:
+                _finalize_delivered_order(order, actor_user)
+            elif new_status == PooledOrder.STATUS_FAILED:
+                _finalize_failed_order(order, notes=notes)
+
+            order.save(update_fields=['status', 'cancellation_reason', 'updated_at'])
+
+            DeliveryEvent.objects.create(
+                order=order,
+                batch=None,
+                status=new_status,
+                actor=actor_user,
+                notes=notes
+            )
+
+            partner_user = User.objects.filter(id=assigned_partner_id).first() if assigned_partner_id else actor_user
+            batch_status = 'EXPRESS'
+            pooled_status = new_status
+
+        if cur_lat and cur_lng and hasattr(actor_user, 'delivery_partner_profile'):
+            profile = actor_user.delivery_partner_profile
+            profile.current_lat = cur_lat
+            profile.current_lng = cur_lng
+            profile.save(update_fields=['current_lat', 'current_lng', 'updated_at'])
+
+        sync_partner_availability(partner_user)
+
+        return {
+            'order': order,
+            'pooled_status': pooled_status,
+            'batch_status': batch_status,
+        }

@@ -36,7 +36,7 @@
 
     <!-- Visual Order Tracking Timeline Stepper -->
     {% if order.status != 'cancelled' %}
-    <div style="background: white; border-radius: 18px; padding: 22px; box-shadow: 0 4px 15px rgba(0,0,0,0.04); margin-bottom: 20px;">
+    <div id="order-tracking-stepper" style="background: white; border-radius: 18px; padding: 22px; box-shadow: 0 4px 15px rgba(0,0,0,0.04); margin-bottom: 20px;">
         <h3 style="margin: 0 0 18px; font-size: 16px; color: var(--primary);">Live Delivery Progression</h3>
         
         <div style="display: flex; justify-content: space-between; position: relative; margin: 10px 10px 25px;">
@@ -140,7 +140,7 @@
         </div>
 
         {% if order.pooled_order %}
-        <div style="margin-top: 16px; padding-top: 14px; border-top: 1px dashed #e2e8f0; font-size: 13px; color: #334155;">
+        <div id="batch-tracking-info" style="margin-top: 16px; padding-top: 14px; border-top: 1px dashed #e2e8f0; font-size: 13px; color: #334155;">
             🚴 <strong>Batch &amp; Rider Tracking:</strong>
             Batch #{{ order.pooled_order.batch.id }} (Stop {{ order.pooled_order.sequence }}) •
             {% if order.pooled_order.batch.delivery_partner %}
@@ -148,6 +148,11 @@
             {% else %}
                 Awaiting rider assignment
             {% endif %}
+        </div>
+        {% elif order.pricing_rule_snapshot.assigned_partner_username %}
+        <div style="margin-top: 16px; padding-top: 14px; border-top: 1px dashed #e2e8f0; font-size: 13px; color: #334155;">
+            ⚡ <strong>Express Rider Assigned:</strong>
+            <strong>{{ order.pricing_rule_snapshot.assigned_partner_username }}</strong>
         </div>
         {% endif %}
     </div>
@@ -193,7 +198,7 @@
             <div style="font-size: 12.5px; color: #777; margin-top: 4px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
                 <span>Payment Method: <strong>{{ order.get_payment_method_display }}</strong></span>
                 {% if order.payment %}
-                <span>Payment Status: <strong>{{ order.payment.get_status_display }}</strong></span>
+                <span>Payment Status: <strong id="payment-status-display">{{ order.payment.get_status_display }}</strong></span>
                 {% endif %}
             </div>
         </div>
@@ -205,8 +210,8 @@
             View All Orders
         </a>
 
-        {% if order.status in 'confirmed,pending,packing,ready_for_pickup' %}
-        <button id="btn-cancel-order" onclick="cancelCurrentOrder()" style="background: #fff1f0; border: 1.5px solid #ffa39e; color: #cf1322; padding: 13px 20px; border-radius: 12px; font-weight: 700; cursor: pointer; font-size: 14px;">
+        {% if order.is_cancellable %}
+        <button id="btn-cancel-order" type="button" onclick="openCancelModal()" style="background: #fff1f0; border: 1.5px solid #ffa39e; color: #cf1322; padding: 13px 20px; border-radius: 12px; font-weight: 700; cursor: pointer; font-size: 14px;">
             Cancel Order
         </button>
         {% endif %}
@@ -218,16 +223,81 @@
 
 </div>
 
+<!-- Cancel Order Confirmation Modal -->
+<div id="cancel-order-modal" style="display: none; position: fixed; inset: 0; background: rgba(10, 37, 64, 0.55); backdrop-filter: blur(3px); z-index: 1500; align-items: center; justify-content: center; padding: 16px;">
+    <div style="background: white; border-radius: 18px; max-width: 420px; width: 100%; padding: 24px; box-shadow: 0 20px 45px rgba(0,0,0,0.2);">
+        <h3 style="margin: 0 0 8px; font-size: 18px; color: var(--primary);">Cancel Order #{{ order.id }}?</h3>
+        <p style="margin: 0 0 14px; font-size: 13.5px; color: #555; line-height: 1.5;">
+            Are you sure you want to cancel this order? Reserved stock and delivery slot capacity will be released, and any completed online payment will be marked for refund.
+        </p>
+        <label for="cancel-reason-input" style="display: block; font-size: 12.5px; font-weight: 700; color: #334155; margin-bottom: 6px;">Cancellation Reason (optional)</label>
+        <input id="cancel-reason-input" type="text" placeholder="e.g. Ordered by mistake" style="width: 100%; padding: 10px 12px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-size: 13.5px; margin-bottom: 12px;">
+        <div id="cancel-modal-error" style="display: none; background: #fff1f0; border: 1px solid #ffa39e; color: #cf1322; padding: 9px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px;"></div>
+        <div style="display: flex; gap: 10px; justify-content: flex-end;">
+            <button type="button" onclick="closeCancelModal()" style="background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; padding: 10px 16px; border-radius: 10px; font-weight: 700; font-size: 13.5px; cursor: pointer;">
+                Keep Order
+            </button>
+            <button id="btn-confirm-cancel" type="button" onclick="confirmCancelOrder()" style="background: #dc2626; border: none; color: white; padding: 10px 16px; border-radius: 10px; font-weight: 700; font-size: 13.5px; cursor: pointer;">
+                Yes, Cancel Order
+            </button>
+        </div>
+    </div>
+</div>
+
 <script>
     const orderId = {{ order.id }};
-    const currentStatus = "{{ order.status }}";
+    let currentStatus = "{{ order.status }}";
+    let pollInterval = null;
 
-    async function cancelCurrentOrder() {
-        const reason = prompt("Please let us know why you are cancelling this order:", "Ordered by mistake");
-        if (reason === null) return;
+    function openCancelModal() {
+        document.getElementById('cancel-reason-input').value = '';
+        const errBox = document.getElementById('cancel-modal-error');
+        errBox.style.display = 'none';
+        errBox.textContent = '';
+        const confirmBtn = document.getElementById('btn-confirm-cancel');
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Yes, Cancel Order';
+        document.getElementById('cancel-order-modal').style.display = 'flex';
+    }
 
-        const btn = document.getElementById('btn-cancel-order');
-        if (btn) btn.disabled = true;
+    function closeCancelModal() {
+        document.getElementById('cancel-order-modal').style.display = 'none';
+    }
+
+    document.getElementById('cancel-order-modal').addEventListener('click', function (e) {
+        if (e.target === this) closeCancelModal();
+    });
+
+    function renderCancelledBanner(reasonText) {
+        const banner = document.getElementById('order-header-banner');
+        if (!banner) return;
+        banner.innerHTML = '';
+
+        const iconDiv = document.createElement('div');
+        iconDiv.style.cssText = 'width: 55px; height: 55px; background: rgba(239, 68, 68, 0.2); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 28px; margin: 0 auto 12px; border: 2px solid #ef4444;';
+        iconDiv.textContent = '✕';
+
+        const heading = document.createElement('h2');
+        heading.style.cssText = 'margin: 0 0 6px; font-size: 24px; color: #fca5a5;';
+        heading.textContent = `Order #${orderId} Cancelled`;
+
+        const desc = document.createElement('p');
+        desc.style.cssText = 'margin: 0; opacity: 0.9; font-size: 13.5px;';
+        desc.textContent = `Reason: ${reasonText}. Reserved items and delivery slots have been restored.`;
+
+        banner.appendChild(iconDiv);
+        banner.appendChild(heading);
+        banner.appendChild(desc);
+    }
+
+    async function confirmCancelOrder() {
+        const reasonInput = document.getElementById('cancel-reason-input').value.trim();
+        const errBox = document.getElementById('cancel-modal-error');
+        const confirmBtn = document.getElementById('btn-confirm-cancel');
+
+        errBox.style.display = 'none';
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Cancelling...';
 
         try {
             const res = await fetch(`/api/orders/${orderId}/cancel/`, {
@@ -236,27 +306,62 @@
                     'Content-Type': 'application/json',
                     'X-CSRFToken': csrftoken,
                 },
-                body: JSON.stringify({ reason: reason || 'Customer requested cancellation' })
+                body: JSON.stringify({ reason: reasonInput || 'Customer requested cancellation' })
             });
+            const data = await res.json().catch(() => ({}));
 
             if (res.ok) {
+                const cancelledOrder = data.order || {};
+                currentStatus = cancelledOrder.status || 'cancelled';
+
+                if (pollInterval) {
+                    clearInterval(pollInterval);
+                    pollInterval = null;
+                }
+
+                renderCancelledBanner(cancelledOrder.cancellation_reason || reasonInput || 'Customer requested cancellation');
+
+                const stepper = document.getElementById('order-tracking-stepper');
+                if (stepper) stepper.style.display = 'none';
+
+                const batchInfo = document.getElementById('batch-tracking-info');
+                if (batchInfo) batchInfo.style.display = 'none';
+
+                const statusBadge = document.getElementById('order-status-badge');
+                if (statusBadge) {
+                    statusBadge.textContent = cancelledOrder.status_display || 'Cancelled';
+                    statusBadge.style.background = '#fee2e2';
+                    statusBadge.style.color = '#b91c1c';
+                }
+
+                const paymentDisplay = document.getElementById('payment-status-display');
+                if (paymentDisplay && cancelledOrder.payment_details && cancelledOrder.payment_details.status_display) {
+                    paymentDisplay.textContent = cancelledOrder.payment_details.status_display;
+                }
+
+                const cancelBtn = document.getElementById('btn-cancel-order');
+                if (cancelBtn) cancelBtn.remove();
+
+                closeCancelModal();
                 showToast('Order cancelled', '🛑');
-                setTimeout(() => window.location.reload(), 600);
             } else {
-                const err = await res.json();
-                alert(err.error || err.detail || 'Could not cancel order.');
-                if (btn) btn.disabled = false;
+                errBox.textContent = data.error || data.detail || 'Could not cancel order.';
+                errBox.style.display = 'block';
+                confirmBtn.disabled = false;
+                confirmBtn.textContent = 'Yes, Cancel Order';
             }
         } catch (e) {
             console.error(e);
-            alert('Network error cancelling order.');
-            if (btn) btn.disabled = false;
+            errBox.textContent = 'Network error cancelling order.';
+            errBox.style.display = 'block';
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = 'Yes, Cancel Order';
         }
     }
 
     // Auto-poll status if order is actively processing
     if (currentStatus !== 'delivered' && currentStatus !== 'cancelled') {
-        const pollInterval = setInterval(async () => {
+        pollInterval = setInterval(async () => {
             try {
                 const res = await fetch(`/api/orders/${orderId}/`, {
                     headers: { 'X-CSRFToken': csrftoken }
@@ -264,7 +369,7 @@
                 if (res.ok) {
                     const data = await res.json();
                     if (data.status !== currentStatus) {
-                        // Status changed! Reload to reflect updated stepper
+                        // Status changed! Reload to reflect updated stepper & cancellability
                         clearInterval(pollInterval);
                         window.location.reload();
                     }

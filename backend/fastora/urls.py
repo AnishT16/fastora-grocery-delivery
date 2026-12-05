@@ -11,6 +11,7 @@ urlpatterns = [
     # App APIs and views
     path('api/', include('apps.accounts.urls_api')),
     path('api/', include('apps.products.urls')),
+    path('api/admin/', include('apps.analytics.urls')),
     path('api/admin/', include('apps.delivery.urls_admin')),
     path('api/cart/', include('apps.carts.urls')),
     path('api/orders/', include('apps.orders.urls')),

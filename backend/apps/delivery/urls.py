@@ -8,6 +8,7 @@ from .views import (
     AdminDeliveryBatchListView,
     AdminRunBatchMatchingView,
     AdminReleaseBatchView,
+    AdminDispatchExpressOrderView,
     DeliveryMyBatchesView,
     DeliveryOrderStatusUpdateView,
 )
@@ -23,4 +24,5 @@ urlpatterns = [
     path('admin/delivery-batches/', AdminDeliveryBatchListView.as_view(), name='api_delivery_admin_batches'),
     path('admin/delivery-batches/run-matching/', AdminRunBatchMatchingView.as_view(), name='api_delivery_admin_run_matching'),
     path('admin/delivery-batches/<int:pk>/release/', AdminReleaseBatchView.as_view(), name='api_delivery_admin_release_batch'),
+    path('admin/express-orders/<int:pk>/dispatch/', AdminDispatchExpressOrderView.as_view(), name='api_delivery_admin_dispatch_express'),
 ]

@@ -74,6 +74,7 @@ class Payment(models.Model):
     STATUS_COD_PENDING = 'COD_PENDING'
     STATUS_SUCCESS = 'SUCCESS'
     STATUS_FAILED = 'FAILED'
+    STATUS_REFUND_PENDING = 'REFUND_PENDING'
     STATUS_REFUNDED = 'REFUNDED'
 
     STATUS_CHOICES = [
@@ -81,6 +82,7 @@ class Payment(models.Model):
         (STATUS_COD_PENDING, 'Cash Collection Pending (COD)'),
         (STATUS_SUCCESS, 'Successful'),
         (STATUS_FAILED, 'Failed'),
+        (STATUS_REFUND_PENDING, 'Refund Pending'),
         (STATUS_REFUNDED, 'Refunded'),
     ]
 
@@ -125,6 +127,17 @@ class Payment(models.Model):
         if collected_by:
             self.gateway_response['collected_by'] = str(collected_by)
         self.save(update_fields=['status', 'collected_at', 'gateway_response', 'updated_at'])
+
+    def mark_refund_pending(self, reason=None):
+        """Mark a completed online payment as pending refund after pre-dispatch cancellation."""
+        self.status = self.STATUS_REFUND_PENDING
+        response_data = dict(self.gateway_response or {})
+        response_data['refund_status'] = self.STATUS_REFUND_PENDING
+        response_data['refund_requested_at'] = timezone.now().isoformat()
+        if reason:
+            response_data['refund_reason'] = str(reason)
+        self.gateway_response = response_data
+        self.save(update_fields=['status', 'gateway_response', 'updated_at'])
 
     def mark_refunded(self, refund_ref=None, refund_amount=None, reason=None):
         self.status = self.STATUS_REFUNDED
