@@ -85,7 +85,8 @@ class OrderCancelView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        reason = request.data.get('reason', 'Customer requested cancellation')
+        raw_reason = request.data.get('reason') if isinstance(request.data, dict) else None
+        reason = (raw_reason or '').strip() or 'Customer requested cancellation'
         try:
             order = cancel_order(order_id=pk, user=request.user, reason=reason)
         except (OrderNotFoundError, InvalidOrderOperationError, PermissionDenied) as e:

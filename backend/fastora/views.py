@@ -102,8 +102,15 @@ def rider_dashboard_view(request):
         status=DeliveryBatch.STATUS_COMPLETED
     ).select_related('zone', 'slot').prefetch_related('pooled_orders__order__customer', 'pooled_orders__order__items')
 
+    express_orders = Order.objects.filter(
+        delivery_option__in=[Order.DELIVERY_EXPRESS, 'EXPRESS'],
+        status__in=[Order.STATUS_READY_FOR_POOLING, Order.STATUS_DISPATCHED],
+        pricing_rule_snapshot__assigned_partner_id=request.user.id,
+    ).select_related('customer', 'delivery_zone').prefetch_related('items').order_by('-created_at')
+
     return render(request, 'delivery/rider_dashboard.html', {
         'batches': batches,
+        'express_orders': express_orders,
         'partner': partner,
     })
 
@@ -150,10 +157,20 @@ def dispatcher_dashboard_view(request):
     ).order_by('-created_at')[:15]
 
     riders = DeliveryPartner.objects.select_related('user').all()
+    express_orders = Order.objects.filter(
+        delivery_option__in=[Order.DELIVERY_EXPRESS, 'EXPRESS'],
+        status__in=[
+            Order.STATUS_CONFIRMED,
+            Order.STATUS_PREPARING,
+            Order.STATUS_READY_FOR_POOLING,
+            Order.STATUS_DISPATCHED,
+        ],
+    ).select_related('customer', 'delivery_zone').prefetch_related('items').order_by('-created_at')[:15]
 
     return render(request, 'delivery/dispatcher_dashboard.html', {
         'metrics': metrics,
         'batches': batches,
+        'express_orders': express_orders,
         'riders': riders,
     })
 
@@ -227,7 +244,12 @@ def checkout_view(request):
 
 @login_required(login_url='/accounts/login/?next=/orders/')
 def orders_view(request):
-    orders = Order.objects.filter(customer=request.user).prefetch_related('items').select_related('delivery_zone', 'delivery_slot').order_by('-created_at')
+    orders = (
+        Order.objects.filter(customer=request.user)
+        .prefetch_related('items')
+        .select_related('delivery_zone', 'delivery_slot', 'pooled_order__batch', 'payment')
+        .order_by('-created_at')
+    )
     return render(request, 'orders/order_history.html', {'orders': orders})
 
 

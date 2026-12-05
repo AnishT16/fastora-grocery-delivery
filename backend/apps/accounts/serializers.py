@@ -14,9 +14,7 @@ class UserRegisterSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['id', 'username', 'email', 'phone', 'first_name', 'last_name', 'password', 'password_confirm', 'role']
-        extra_kwargs = {
-            'role': {'default': User.ROLE_CUSTOMER},
-        }
+        read_only_fields = ['id', 'role']
 
     def validate(self, attrs):
         if attrs['password'] != attrs['password_confirm']:
@@ -25,9 +23,10 @@ class UserRegisterSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         validated_data.pop('password_confirm')
+        validated_data.pop('role', None)
         password = validated_data.pop('password')
         phone = validated_data.get('phone', '')
-        user = User(**validated_data)
+        user = User(**validated_data, role=User.ROLE_CUSTOMER)
         user.set_password(password)
         user.save()
 

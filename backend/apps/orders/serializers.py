@@ -70,6 +70,7 @@ class OrderListSerializer(serializers.ModelSerializer):
             'total',
             'total_items',
             'delivery_zone_name',
+            'is_cancellable',
             'created_at',
             'updated_at',
         ]
@@ -110,6 +111,8 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             'payment_details',
             'address_snapshot',
             'pricing_rule_snapshot',
+            'cancellation_reason',
+            'is_cancellable',
             'is_pooling_eligible',
             'items',
             'created_at',

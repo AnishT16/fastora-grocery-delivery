@@ -26,6 +26,17 @@
         </div>
     </div>
 
+    <!-- Dashboard Navigation Tabs -->
+    <div style="display: flex; gap: 10px; margin-bottom: 22px; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px;">
+        <button id="tab-btn-operations" type="button" onclick="switchDashboardTab('operations')" style="background: var(--primary); color: white; border: none; padding: 10px 18px; border-radius: 10px; font-weight: 800; font-size: 13.5px; cursor: pointer;">
+            🚚 Live Dispatch &amp; Batches
+        </button>
+        <button id="tab-btn-analytics" type="button" onclick="switchDashboardTab('analytics')" style="background: white; color: #475569; border: 1px solid #cbd5e1; padding: 10px 18px; border-radius: 10px; font-weight: 800; font-size: 13.5px; cursor: pointer;">
+            📊 Analytics &amp; Reports
+        </button>
+    </div>
+
+    <div id="tab-operations">
     <!-- Live KPI Metrics Grid (SRS Section 3.7 FR-67) -->
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 15px; margin-bottom: 25px;">
         <div style="background: white; border-radius: 16px; padding: 18px; box-shadow: 0 2px 10px rgba(0,0,0,0.04); border-left: 4px solid #00d68f;">
@@ -116,6 +127,198 @@
         {% endif %}
     </div>
 
+    <!-- Express Direct Orders Section -->
+    <div style="background: white; border-radius: 20px; padding: 24px; box-shadow: 0 4px 18px rgba(0,0,0,0.05); margin-bottom: 25px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px;">
+            <h2 style="margin: 0; font-size: 18px; color: var(--primary);">⚡ Express Direct Orders Dispatch</h2>
+            <span style="font-size: 13px; color: #64748b;">15-minute direct rider assignments</span>
+        </div>
+
+        {% if express_orders %}
+        <div style="display: flex; flex-direction: column; gap: 12px;">
+            {% for eo in express_orders %}
+            <div style="border: 1px solid #e2e8f0; border-radius: 14px; padding: 15px; background: #f8fafc; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+                <div>
+                    <div style="font-size: 11px; font-weight: 800; color: #64748b; text-transform: uppercase;">
+                        EXPRESS ORDER #{{ eo.id }} • {{ eo.delivery_zone.name|default:'Pune Hub' }}
+                    </div>
+                    <div style="font-weight: 700; font-size: 15px; color: var(--primary); margin-top: 2px;">
+                        {{ eo.customer.username }} • ₹{{ eo.total }} ({{ eo.items.count }} items)
+                    </div>
+                    <div style="font-size: 12px; color: #64748b; margin-top: 2px;">
+                        {% if eo.address_snapshot %}{{ eo.address_snapshot.street_address }} - {{ eo.address_snapshot.postal_code }}{% endif %}
+                    </div>
+                </div>
+
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <span style="background: #e0f2fe; color: #0369a1; padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 800;">
+                        {{ eo.get_status_display }}
+                    </span>
+
+                    {% if eo.status == 'confirmed' or eo.status == 'packing' %}
+                    <select id="express-rider-select-{{ eo.id }}" style="padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12.5px; background: white;">
+                        {% for r in riders %}
+                            <option value="{{ r.user.id }}">{{ r.user.username }} ({{ r.availability_status }})</option>
+                        {% empty %}
+                            <option value="">No registered riders</option>
+                        {% endfor %}
+                    </select>
+                    <button onclick="dispatchExpressOrder({{ eo.id }})" style="background: var(--accent); color: var(--primary); border: none; font-weight: 800; font-size: 12.5px; padding: 7px 14px; border-radius: 8px; cursor: pointer;">
+                        Dispatch Express ➔
+                    </button>
+                    {% else %}
+                    <div style="font-size: 12.5px; color: #475569;">
+                        Rider: <strong>{{ eo.pricing_rule_snapshot.assigned_partner_username|default:'Assigned' }}</strong>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div style="text-align: center; padding: 30px; background: #f8fafc; border-radius: 12px; color: #64748b; font-size: 14px;">
+            No pending Express orders awaiting dispatch.
+        </div>
+        {% endif %}
+    </div>
+    </div><!-- End #tab-operations -->
+
+    <!-- Analytics & Reports Tab (FR-67 & Section 11.3) -->
+    <div id="tab-analytics" style="display: none;">
+        <div style="background: white; border-radius: 20px; padding: 24px; box-shadow: 0 4px 18px rgba(0,0,0,0.05); margin-bottom: 25px;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 14px; margin-bottom: 20px; border-bottom: 1px solid #f1f5f9; padding-bottom: 16px;">
+                <div>
+                    <h2 style="margin: 0 0 4px; font-size: 19px; color: var(--primary);">📊 Smart Delivery Economics &amp; Operations Report</h2>
+                    <p style="margin: 0; font-size: 13px; color: #64748b;">Live aggregated metrics from <code>/api/admin/reports/</code></p>
+                </div>
+                <div style="display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap;">
+                    <div>
+                        <label for="analytics-start-date" style="display: block; font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 4px;">Start Date</label>
+                        <input id="analytics-start-date" type="date" style="padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px;">
+                    </div>
+                    <div>
+                        <label for="analytics-end-date" style="display: block; font-size: 11.5px; font-weight: 700; color: #475569; margin-bottom: 4px;">End Date</label>
+                        <input id="analytics-end-date" type="date" style="padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px;">
+                    </div>
+                    <button type="button" onclick="loadAnalyticsReport()" style="background: var(--primary); color: white; border: none; padding: 9px 15px; border-radius: 8px; font-weight: 700; font-size: 13px; cursor: pointer;">
+                        Apply Filter
+                    </button>
+                    <button type="button" onclick="resetAnalyticsFilter()" style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; padding: 9px 13px; border-radius: 8px; font-weight: 700; font-size: 13px; cursor: pointer;">
+                        Reset
+                    </button>
+                </div>
+            </div>
+
+            <div id="analytics-error" style="display: none; background: #fff1f0; border: 1px solid #ffa39e; color: #cf1322; padding: 10px 14px; border-radius: 10px; font-size: 13px; margin-bottom: 16px;"></div>
+
+            <!-- Analytics KPI Cards -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-bottom: 24px;">
+                <div style="background: #f8fafc; border-radius: 14px; padding: 16px; border-left: 4px solid #0a2540;">
+                    <div style="font-size: 11.5px; color: #64748b; font-weight: 700; text-transform: uppercase;">Total Orders</div>
+                    <div id="kpi-total-orders" style="font-size: 25px; font-weight: 900; color: #0a2540; margin-top: 4px;">—</div>
+                    <div id="kpi-orders-sub" style="font-size: 11.5px; color: #64748b; margin-top: 3px;">Delivered: — • Cancelled: —</div>
+                </div>
+
+                <div style="background: #f8fafc; border-radius: 14px; padding: 16px; border-left: 4px solid #ef4444;">
+                    <div style="font-size: 11.5px; color: #64748b; font-weight: 700; text-transform: uppercase;">Cancellation Rate</div>
+                    <div id="kpi-cancellation-rate" style="font-size: 25px; font-weight: 900; color: #b91c1c; margin-top: 4px;">—%</div>
+                    <div id="kpi-failed-sub" style="font-size: 11.5px; color: #64748b; margin-top: 3px;">Failed Deliveries: —</div>
+                </div>
+
+                <div style="background: #f8fafc; border-radius: 14px; padding: 16px; border-left: 4px solid #00d68f;">
+                    <div style="font-size: 11.5px; color: #64748b; font-weight: 700; text-transform: uppercase;">Pooled Order Rate</div>
+                    <div id="kpi-pooled-rate" style="font-size: 25px; font-weight: 900; color: #007a4d; margin-top: 4px;">—%</div>
+                    <div id="kpi-pooled-sub" style="font-size: 11.5px; color: #64748b; margin-top: 3px;">Pooled: — vs Express: —</div>
+                </div>
+
+                <div style="background: #f8fafc; border-radius: 14px; padding: 16px; border-left: 4px solid #0284c7;">
+                    <div style="font-size: 11.5px; color: #64748b; font-weight: 700; text-transform: uppercase;">Avg Orders / Batch</div>
+                    <div id="kpi-avg-batch" style="font-size: 25px; font-weight: 900; color: #0284c7; margin-top: 4px;">—</div>
+                    <div id="kpi-batch-sub" style="font-size: 11.5px; color: #64748b; margin-top: 3px;">Across — released/completed</div>
+                </div>
+
+                <div style="background: #f8fafc; border-radius: 14px; padding: 16px; border-left: 4px solid #8b5cf6;">
+                    <div style="font-size: 11.5px; color: #64748b; font-weight: 700; text-transform: uppercase;">Total Revenue</div>
+                    <div id="kpi-total-revenue" style="font-size: 25px; font-weight: 900; color: #6d28d9; margin-top: 4px;">₹—</div>
+                    <div id="kpi-fees-sub" style="font-size: 11.5px; color: #64748b; margin-top: 3px;">Delivery Fees: ₹—</div>
+                </div>
+            </div>
+
+            <!-- Visual Comparison Bars -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 22px;">
+                <div style="border: 1px solid #e2e8f0; border-radius: 14px; padding: 16px;">
+                    <div style="font-size: 13px; font-weight: 800; color: var(--primary); margin-bottom: 10px;">Order Mode Mix (Pooled vs Express)</div>
+                    <div style="height: 14px; background: #e2e8f0; border-radius: 999px; overflow: hidden; display: flex;">
+                        <div id="bar-pooled-share" style="width: 0%; background: #00d68f; transition: width 0.4s;"></div>
+                        <div id="bar-express-share" style="width: 0%; background: #0284c7; transition: width 0.4s;"></div>
+                    </div>
+                    <div style="display: flex; justify-content: space-between; font-size: 12px; color: #475569; margin-top: 8px;">
+                        <span>🟢 Pooled: <strong id="label-pooled-pct">0%</strong></span>
+                        <span>🔵 Express: <strong id="label-express-pct">0%</strong></span>
+                    </div>
+                </div>
+
+                <div style="border: 1px solid #e2e8f0; border-radius: 14px; padding: 16px;">
+                    <div style="font-size: 13px; font-weight: 800; color: var(--primary); margin-bottom: 10px;">Avg Delivery Fee Comparison</div>
+                    <div style="display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
+                        <div>
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+                                <span>Express 15-Min</span>
+                                <strong id="label-fee-express">₹0.00</strong>
+                            </div>
+                            <div style="height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden;">
+                                <div id="bar-fee-express" style="width: 0%; height: 100%; background: #0284c7; transition: width 0.4s;"></div>
+                            </div>
+                        </div>
+                        <div>
+                            <div style="display: flex; justify-content: space-between; margin-bottom: 3px;">
+                                <span>Scheduled Pooled</span>
+                                <strong id="label-fee-pooled">₹0.00</strong>
+                            </div>
+                            <div style="height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden;">
+                                <div id="bar-fee-pooled" style="width: 0%; height: 100%; background: #00d68f; transition: width 0.4s;"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Breakdown Table -->
+            <div style="overflow-x: auto;">
+                <table style="width: 100%; border-collapse: collapse; font-size: 13.5px;">
+                    <thead>
+                        <tr style="background: #f8fafc; color: #475569; text-align: left; border-bottom: 2px solid #e2e8f0;">
+                            <th style="padding: 10px 12px;">Delivery Mode</th>
+                            <th style="padding: 10px 12px;">Orders</th>
+                            <th style="padding: 10px 12px;">Share (%)</th>
+                            <th style="padding: 10px 12px;">Avg Delivery Fee / Order</th>
+                        </tr>
+                    </thead>
+                    <tbody id="analytics-breakdown-body">
+                        <tr style="border-bottom: 1px solid #f1f5f9;">
+                            <td style="padding: 10px 12px; font-weight: 700; color: #007a4d;">Scheduled Micro-Delivery (Pooled)</td>
+                            <td id="tbl-pooled-orders" style="padding: 10px 12px;">—</td>
+                            <td id="tbl-pooled-share" style="padding: 10px 12px;">—%</td>
+                            <td id="tbl-pooled-fee" style="padding: 10px 12px; font-weight: 700;">₹—</td>
+                        </tr>
+                        <tr style="border-bottom: 1px solid #f1f5f9;">
+                            <td style="padding: 10px 12px; font-weight: 700; color: #0369a1;">Express Delivery (15 Mins)</td>
+                            <td id="tbl-express-orders" style="padding: 10px 12px;">—</td>
+                            <td id="tbl-express-share" style="padding: 10px 12px;">—%</td>
+                            <td id="tbl-express-fee" style="padding: 10px 12px; font-weight: 700;">₹—</td>
+                        </tr>
+                        <tr style="background: #f8fafc; font-weight: 800;">
+                            <td style="padding: 10px 12px; color: var(--primary);">Overall Portfolio</td>
+                            <td id="tbl-overall-orders" style="padding: 10px 12px;">—</td>
+                            <td style="padding: 10px 12px;">100%</td>
+                            <td id="tbl-overall-fee" style="padding: 10px 12px;">₹—</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div><!-- End #tab-analytics -->
+
     <!-- Quick Navigation Bar -->
     <div style="display: flex; gap: 12px; justify-content: flex-end;">
         <a href="{% url 'profile' %}" style="background: white; border: 1px solid #cbd5e1; color: var(--primary); padding: 10px 18px; border-radius: 10px; text-decoration: none; font-weight: 700; font-size: 13.5px;">
@@ -129,6 +332,120 @@
 </div>
 
 <script>
+    function switchDashboardTab(tabName) {
+        const opsPanel = document.getElementById('tab-operations');
+        const analyticsPanel = document.getElementById('tab-analytics');
+        const opsBtn = document.getElementById('tab-btn-operations');
+        const analyticsBtn = document.getElementById('tab-btn-analytics');
+
+        if (tabName === 'analytics') {
+            opsPanel.style.display = 'none';
+            analyticsPanel.style.display = 'block';
+            analyticsBtn.style.background = 'var(--primary)';
+            analyticsBtn.style.color = 'white';
+            analyticsBtn.style.border = 'none';
+            opsBtn.style.background = 'white';
+            opsBtn.style.color = '#475569';
+            opsBtn.style.border = '1px solid #cbd5e1';
+            loadAnalyticsReport();
+        } else {
+            analyticsPanel.style.display = 'none';
+            opsPanel.style.display = 'block';
+            opsBtn.style.background = 'var(--primary)';
+            opsBtn.style.color = 'white';
+            opsBtn.style.border = 'none';
+            analyticsBtn.style.background = 'white';
+            analyticsBtn.style.color = '#475569';
+            analyticsBtn.style.border = '1px solid #cbd5e1';
+        }
+    }
+
+    function resetAnalyticsFilter() {
+        document.getElementById('analytics-start-date').value = '';
+        document.getElementById('analytics-end-date').value = '';
+        loadAnalyticsReport();
+    }
+
+    async function loadAnalyticsReport() {
+        const startVal = document.getElementById('analytics-start-date').value;
+        const endVal = document.getElementById('analytics-end-date').value;
+        const errBox = document.getElementById('analytics-error');
+        errBox.style.display = 'none';
+
+        const params = new URLSearchParams();
+        if (startVal) params.append('start_date', startVal);
+        if (endVal) params.append('end_date', endVal);
+        const query = params.toString() ? `?${params.toString()}` : '';
+
+        try {
+            const res = await fetch(`/api/admin/reports/${query}`, {
+                headers: { 'Accept': 'application/json' }
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                errBox.textContent = data.error || data.detail || 'Unable to load analytics report.';
+                errBox.style.display = 'block';
+                return;
+            }
+
+            document.getElementById('kpi-total-orders').textContent = data.total_orders;
+            document.getElementById('kpi-orders-sub').textContent =
+                `Delivered: ${data.delivered_orders} • Cancelled: ${data.cancelled_orders}`;
+
+            document.getElementById('kpi-cancellation-rate').textContent = `${data.cancellation_rate}%`;
+            document.getElementById('kpi-failed-sub').textContent = `Failed Deliveries: ${data.failed_orders}`;
+
+            document.getElementById('kpi-pooled-rate').textContent = `${data.pooled_order_rate}%`;
+            document.getElementById('kpi-pooled-sub').textContent =
+                `Pooled: ${data.pooled_orders_count} vs Express: ${data.express_orders_count}`;
+
+            document.getElementById('kpi-avg-batch').textContent = data.average_orders_per_batch;
+            document.getElementById('kpi-batch-sub').textContent =
+                `Across ${data.total_batches_evaluated} released/completed`;
+
+            document.getElementById('kpi-total-revenue').textContent = `₹${Number(data.total_revenue).toFixed(2)}`;
+            document.getElementById('kpi-fees-sub').textContent =
+                `Delivery Fees: ₹${Number(data.total_delivery_fees_collected).toFixed(2)}`;
+
+            const pooledPct = Number(data.pooled_order_rate || 0);
+            const expressPct = Number(data.express_order_rate || 0);
+            document.getElementById('bar-pooled-share').style.width = `${pooledPct}%`;
+            document.getElementById('bar-express-share').style.width = `${expressPct}%`;
+            document.getElementById('label-pooled-pct').textContent = `${pooledPct}%`;
+            document.getElementById('label-express-pct').textContent = `${expressPct}%`;
+
+            const feeInfo = data.average_delivery_fee_per_order || {};
+            const expFee = Number(feeInfo.express || 0);
+            const poolFee = Number(feeInfo.scheduled_pooled || 0);
+            const overallFee = Number(feeInfo.overall || 0);
+            const maxFee = Math.max(expFee, poolFee, 1);
+
+            document.getElementById('label-fee-express').textContent = `₹${expFee.toFixed(2)}`;
+            document.getElementById('label-fee-pooled').textContent = `₹${poolFee.toFixed(2)}`;
+            document.getElementById('bar-fee-express').style.width = `${Math.round((expFee / maxFee) * 100)}%`;
+            document.getElementById('bar-fee-pooled').style.width = `${Math.round((poolFee / maxFee) * 100)}%`;
+
+            document.getElementById('tbl-pooled-orders').textContent = data.pooled_orders_count;
+            document.getElementById('tbl-pooled-share').textContent = `${pooledPct}%`;
+            document.getElementById('tbl-pooled-fee').textContent = `₹${poolFee.toFixed(2)}`;
+
+            document.getElementById('tbl-express-orders').textContent = data.express_orders_count;
+            document.getElementById('tbl-express-share').textContent = `${expressPct}%`;
+            document.getElementById('tbl-express-fee').textContent = `₹${expFee.toFixed(2)}`;
+
+            document.getElementById('tbl-overall-orders').textContent = data.total_orders;
+            document.getElementById('tbl-overall-fee').textContent = `₹${overallFee.toFixed(2)}`;
+        } catch (err) {
+            console.error('Failed to load analytics report', err);
+            errBox.textContent = 'Network error loading analytics report.';
+            errBox.style.display = 'block';
+        }
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        loadAnalyticsReport();
+    });
+
     async function runBatchMatching() {
         const btn = document.getElementById('btn-run-matching');
         btn.disabled = true;
@@ -190,6 +507,38 @@
         } catch (e) {
             console.error(e);
             alert('Network error releasing batch.');
+        }
+    }
+
+    async function dispatchExpressOrder(orderId) {
+        const select = document.getElementById(`express-rider-select-${orderId}`);
+        const riderId = select ? select.value : null;
+
+        if (!riderId) {
+            alert('Please select an available delivery partner for this Express order.');
+            return;
+        }
+
+        try {
+            const res = await fetch(`/api/admin/express-orders/${orderId}/dispatch/`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrftoken,
+                },
+                body: JSON.stringify({ delivery_partner_id: parseInt(riderId) })
+            });
+
+            if (res.ok) {
+                showToast(`Express Order #${orderId} dispatched to rider!`, '⚡');
+                setTimeout(() => window.location.reload(), 600);
+            } else {
+                const err = await res.json();
+                alert(err.error || err.detail || 'Failed to dispatch Express order.');
+            }
+        } catch (e) {
+            console.error(e);
+            alert('Network error dispatching Express order.');
         }
     }
 </script>

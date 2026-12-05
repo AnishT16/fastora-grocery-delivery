@@ -26,8 +26,8 @@ from .services import (
 
 
 class PaymentVerificationWebhookView(APIView):
-    # Webhook callback for online payments to confirm an order
-    permission_classes = [AllowAny]
+    # Verifies online payment status for an authenticated customer's order (or staff)
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         serializer = PaymentVerificationInputSerializer(data=request.data)
@@ -35,6 +35,15 @@ class PaymentVerificationWebhookView(APIView):
 
         data = serializer.validated_data
         order_id = data['order_id']
+
+        try:
+            order = Order.objects.get(id=order_id)
+        except Order.DoesNotExist:
+            return Response({'error': f"Order #{order_id} not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not (request.user.is_staff or order.customer_id == request.user.id):
+            return Response({'error': "You do not have permission to verify payment for this order."}, status=status.HTTP_403_FORBIDDEN)
+
         txn_ref = data.get('transaction_reference') or f"GATEWAY_VERIFIED_{order_id}"
         payment_status = data.get('payment_status', 'SUCCESS')
         payload = data.get('gateway_payload', {})
@@ -153,13 +162,17 @@ class PaymentWebhookView(APIView):
             or request.headers.get('X-Signature')
         )
         payload_data = request.data
-        webhook_secret = getattr(settings, 'PAYMENT_WEBHOOK_SECRET', 'fastora_webhook_secret_key')
+        webhook_secret = getattr(settings, 'PAYMENT_WEBHOOK_SECRET', '')
+        if not webhook_secret:
+            return Response({'error': 'Webhook secret is not configured.'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-        if signature:
-            body = request.body if hasattr(request, 'body') else b""
-            expected_sig = hmac.new(webhook_secret.encode('utf-8'), body, hashlib.sha256).hexdigest()
-            if not getattr(settings, 'DEBUG', True) and not hmac.compare_digest(expected_sig, signature):
-                return Response({'error': 'Invalid webhook signature'}, status=status.HTTP_400_BAD_REQUEST)
+        if not signature:
+            return Response({'error': 'Missing webhook signature'}, status=status.HTTP_400_BAD_REQUEST)
+
+        body = request.body if hasattr(request, 'body') else b""
+        expected_sig = hmac.new(webhook_secret.encode('utf-8'), body, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected_sig, signature):
+            return Response({'error': 'Invalid webhook signature'}, status=status.HTTP_400_BAD_REQUEST)
 
         order_id = payload_data.get('order_id')
         event_type = payload_data.get('event', 'payment.captured')
@@ -204,8 +217,20 @@ class PaymentRefundView(APIView):
         except Payment.DoesNotExist:
             return Response({'error': f"Payment for order #{order_id} does not exist."}, status=status.HTTP_404_NOT_FOUND)
 
-        if not (request.user.is_staff or request.user == payment.order.customer):
-            return Response({'error': "Permission denied."}, status=status.HTTP_403_FORBIDDEN)
+        if not (request.user.is_staff or request.user.is_dispatcher()):
+            return Response({'error': "Only staff or dispatchers can issue payment refunds."}, status=status.HTTP_403_FORBIDDEN)
+
+        if payment.status not in [Payment.STATUS_SUCCESS, Payment.STATUS_REFUND_PENDING]:
+            return Response(
+                {'error': f"Cannot refund payment with status '{payment.status}'. Only successful or refund-pending payments can be refunded."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        if refund_amount is not None and (refund_amount <= 0 or refund_amount > payment.amount):
+            return Response(
+                {'error': f"Refund amount must be between 0.01 and {payment.amount}."},
+                status=status.HTTP_400_BAD_REQUEST
+            )
 
         refund_ref = f"REFUND_{payment.order.id}_{hashlib.md5(f'{payment.id}_{reason}'.encode()).hexdigest()[:8].upper()}"
         payment.mark_refunded(refund_ref=refund_ref, refund_amount=refund_amount, reason=reason)

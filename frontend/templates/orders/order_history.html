@@ -22,7 +22,7 @@
                     <span style="font-size: 12.5px; color: #777;">{{ o.created_at|date:"M d, Y • h:i A" }}</span>
                 </div>
                 <div>
-                    <span style="background: {% if o.status == 'delivered' %}#dcfce7; color: #15803d;{% elif o.status == 'cancelled' %}#fee2e2; color: #b91c1c;{% else %}#e0f2fe; color: #0369a1;{% endif %} padding: 4px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 800;">
+                    <span id="order-status-badge-{{ o.id }}" style="background: {% if o.status == 'delivered' %}#dcfce7; color: #15803d;{% elif o.status == 'cancelled' %}#fee2e2; color: #b91c1c;{% else %}#e0f2fe; color: #0369a1;{% endif %} padding: 4px 10px; border-radius: 8px; font-size: 12.5px; font-weight: 800;">
                         {{ o.get_status_display }}
                     </span>
                 </div>
@@ -42,10 +42,15 @@
                     <div style="font-size: 16px; font-weight: 800; color: var(--primary);">₹{{ o.total }}</div>
                 </div>
 
-                <div style="display: flex; align-items: center; gap: 10px;">
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                     <span style="font-size: 12px; background: #f1f5f9; padding: 4px 8px; border-radius: 6px; color: #475569; font-weight: 600;">
                         {{ o.get_delivery_option_display }}
                     </span>
+                    {% if o.is_cancellable %}
+                    <button id="btn-cancel-order-{{ o.id }}" type="button" onclick="openCancelModal({{ o.id }})" style="background: #fff1f0; border: 1.5px solid #ffa39e; color: #cf1322; padding: 7px 12px; border-radius: 8px; font-size: 13px; font-weight: 700; cursor: pointer;">
+                        Cancel Order
+                    </button>
+                    {% endif %}
                     <a href="{% url 'order_detail' o.id %}" style="background: var(--primary); color: white; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 700; text-decoration: none;">
                         Details ➔
                     </a>
@@ -69,4 +74,102 @@
     {% endif %}
 
 </div>
+
+<!-- Cancel Order Confirmation Modal -->
+<div id="cancel-order-modal" style="display: none; position: fixed; inset: 0; background: rgba(10, 37, 64, 0.55); backdrop-filter: blur(3px); z-index: 1500; align-items: center; justify-content: center; padding: 16px;">
+    <div style="background: white; border-radius: 18px; max-width: 420px; width: 100%; padding: 24px; box-shadow: 0 20px 45px rgba(0,0,0,0.2);">
+        <h3 style="margin: 0 0 8px; font-size: 18px; color: var(--primary);">Cancel Order #<span id="cancel-modal-order-id"></span>?</h3>
+        <p style="margin: 0 0 14px; font-size: 13.5px; color: #555; line-height: 1.5;">
+            Are you sure you want to cancel this order? Reserved stock and delivery slot capacity will be released, and any completed online payment will be queued for refund.
+        </p>
+        <label for="cancel-reason-input" style="display: block; font-size: 12.5px; font-weight: 700; color: #334155; margin-bottom: 6px;">Cancellation Reason (optional)</label>
+        <input id="cancel-reason-input" type="text" placeholder="e.g. Ordered by mistake" style="width: 100%; padding: 10px 12px; border: 1.5px solid #cbd5e1; border-radius: 10px; font-size: 13.5px; margin-bottom: 12px;">
+        <div id="cancel-modal-error" style="display: none; background: #fff1f0; border: 1px solid #ffa39e; color: #cf1322; padding: 9px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 12px;"></div>
+        <div style="display: flex; gap: 10px; justify-content: flex-end;">
+            <button type="button" onclick="closeCancelModal()" style="background: #f1f5f9; border: 1px solid #cbd5e1; color: #334155; padding: 10px 16px; border-radius: 10px; font-weight: 700; font-size: 13.5px; cursor: pointer;">
+                Keep Order
+            </button>
+            <button id="btn-confirm-cancel" type="button" onclick="confirmCancelOrder()" style="background: #dc2626; border: none; color: white; padding: 10px 16px; border-radius: 10px; font-weight: 700; font-size: 13.5px; cursor: pointer;">
+                Yes, Cancel Order
+            </button>
+        </div>
+    </div>
+</div>
+
+<script>
+    let activeCancelOrderId = null;
+
+    function openCancelModal(orderId) {
+        activeCancelOrderId = orderId;
+        document.getElementById('cancel-modal-order-id').textContent = orderId;
+        document.getElementById('cancel-reason-input').value = '';
+        const errBox = document.getElementById('cancel-modal-error');
+        errBox.style.display = 'none';
+        errBox.textContent = '';
+        const confirmBtn = document.getElementById('btn-confirm-cancel');
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = 'Yes, Cancel Order';
+        const modal = document.getElementById('cancel-order-modal');
+        modal.style.display = 'flex';
+    }
+
+    function closeCancelModal() {
+        document.getElementById('cancel-order-modal').style.display = 'none';
+        activeCancelOrderId = null;
+    }
+
+    document.getElementById('cancel-order-modal').addEventListener('click', function (e) {
+        if (e.target === this) closeCancelModal();
+    });
+
+    async function confirmCancelOrder() {
+        if (!activeCancelOrderId) return;
+        const orderId = activeCancelOrderId;
+        const reason = document.getElementById('cancel-reason-input').value.trim();
+        const errBox = document.getElementById('cancel-modal-error');
+        const confirmBtn = document.getElementById('btn-confirm-cancel');
+
+        errBox.style.display = 'none';
+        confirmBtn.disabled = true;
+        confirmBtn.textContent = 'Cancelling...';
+
+        try {
+            const res = await fetch(`/api/orders/${orderId}/cancel/`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRFToken': csrftoken,
+                },
+                body: JSON.stringify({ reason: reason || 'Customer requested cancellation' }),
+            });
+            const data = await res.json().catch(() => ({}));
+
+            if (res.ok) {
+                const badge = document.getElementById(`order-status-badge-${orderId}`);
+                if (badge) {
+                    badge.textContent = (data.order && data.order.status_display) || 'Cancelled';
+                    badge.style.background = '#fee2e2';
+                    badge.style.color = '#b91c1c';
+                }
+                const cancelBtn = document.getElementById(`btn-cancel-order-${orderId}`);
+                if (cancelBtn) {
+                    cancelBtn.remove();
+                }
+                closeCancelModal();
+                showToast(`Order #${orderId} cancelled`, '🛑');
+            } else {
+                errBox.textContent = data.error || data.detail || 'Could not cancel order.';
+                errBox.style.display = 'block';
+                confirmBtn.disabled = false;
+                confirmBtn.textContent = 'Yes, Cancel Order';
+            }
+        } catch (err) {
+            console.error(err);
+            errBox.textContent = 'Network error cancelling order.';
+            errBox.style.display = 'block';
+            confirmBtn.disabled = false;
+            confirmBtn.textContent = 'Yes, Cancel Order';
+        }
+    }
+</script>
 {% endblock %}
