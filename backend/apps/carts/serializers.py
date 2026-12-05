@@ -20,6 +20,7 @@ class CartProductSummarySerializer(serializers.ModelSerializer):
             'price',
             'stock_status',
             'quantity_available',
+            'image',
             'image_url',
         ]
 
