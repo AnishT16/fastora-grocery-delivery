@@ -75,7 +75,7 @@
                             {{ b.get_status_display }}
                         </span>
 
-                        {% if b.status == 'PENDING_RELEASE' or b.status == 'MATCHING' %}
+                        {% if b.status == 'DRAFT' %}
                         <div style="display: flex; gap: 8px; align-items: center;">
                             <select id="rider-select-{{ b.id }}" style="padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 12.5px; background: white;">
                                 {% for r in riders %}

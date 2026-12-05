@@ -24,7 +24,6 @@ def calculate_delivery_quote(address, cart_subtotal, delivery_option, slot_id=No
             'base_fee': 0.00,
             'distance_fee': 0.00,
             'pooled_discount': 0.00,
-            'membership_discount': 0.00,
             'final_fee': 0.00,
             'applied_rule_id': None,
             'distance_km': 0.00,

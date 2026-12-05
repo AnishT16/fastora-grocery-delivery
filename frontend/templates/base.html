@@ -629,8 +629,9 @@
             let html = '';
             cart.items.forEach(item => {
                 const prod = item.product;
-                const imgDisplay = prod.image_url 
-                    ? `<img src="${prod.image_url}" class="drawer-item-img" alt="${prod.name}">` 
+                const imgSrc = prod.image || prod.image_url;
+                const imgDisplay = imgSrc
+                    ? `<img src="${imgSrc}" class="drawer-item-img" alt="${prod.name}">`
                     : `<div class="drawer-item-img">📦</div>`;
 
                 html += `
@@ -716,6 +717,9 @@
                     });
                     if (res.ok) {
                         await loadCart();
+                    } else {
+                        const data = await res.json().catch(() => ({}));
+                        showToast(data.detail || data.error || 'Could not update quantity', '⚠️');
                     }
                 }
             } catch (err) {

@@ -8,35 +8,40 @@ from common.exceptions import (
 )
 
 
+def merge_guest_cart(user, guest_session_key):
+    """Merge an anonymous session cart into the authenticated user's cart."""
+    if not user or not user.is_authenticated:
+        return None
+    cart, _ = Cart.objects.get_or_create(customer=user)
+    if not guest_session_key:
+        return cart
+    try:
+        session_cart = Cart.objects.get(session_key=guest_session_key)
+    except Cart.DoesNotExist:
+        return cart
+
+    if session_cart.id != cart.id:
+        with transaction.atomic():
+            for guest_item in session_cart.items.select_related('product').all():
+                user_item, created = CartItem.objects.get_or_create(
+                    cart=cart,
+                    product=guest_item.product,
+                    defaults={
+                        'quantity': guest_item.quantity,
+                        'unit_price_snapshot': guest_item.unit_price_snapshot,
+                    }
+                )
+                if not created:
+                    user_item.quantity += guest_item.quantity
+                    user_item.save(update_fields=['quantity', 'updated_at'])
+            session_cart.delete()
+    return cart
+
+
 def get_or_create_cart(request):
     # get active cart for logged in user or guest session
     if request.user.is_authenticated:
-        cart, _ = Cart.objects.get_or_create(customer=request.user)
-
-        # merge guest cart if customer just logged in
-        session_key = request.session.session_key
-        if session_key:
-            try:
-                session_cart = Cart.objects.get(session_key=session_key)
-                if session_cart.id != cart.id:
-                    with transaction.atomic():
-                        for guest_item in session_cart.items.select_related('product').all():
-                            user_item, created = CartItem.objects.get_or_create(
-                                cart=cart,
-                                product=guest_item.product,
-                                defaults={
-                                    'quantity': guest_item.quantity,
-                                    'unit_price_snapshot': guest_item.unit_price_snapshot,
-                                }
-                            )
-                            if not created:
-                                user_item.quantity += guest_item.quantity
-                                user_item.save(update_fields=['quantity', 'updated_at'])
-                        session_cart.delete()
-            except Cart.DoesNotExist:
-                pass
-
-        return cart
+        return merge_guest_cart(request.user, request.session.session_key)
 
     # guest cart using session key
     if not request.session.session_key:

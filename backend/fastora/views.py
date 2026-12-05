@@ -94,7 +94,8 @@ def rider_dashboard_view(request):
     if not (request.user.role == 'delivery_partner' or request.user.is_staff or request.user.is_dispatcher()):
         return redirect('profile')
 
-    from apps.delivery.models import DeliveryBatch
+    from apps.delivery.models import DeliveryBatch, DeliveryPartner
+    partner = DeliveryPartner.objects.filter(user=request.user).first()
     batches = DeliveryBatch.objects.filter(
         delivery_partner=request.user
     ).exclude(
@@ -103,6 +104,7 @@ def rider_dashboard_view(request):
 
     return render(request, 'delivery/rider_dashboard.html', {
         'batches': batches,
+        'partner': partner,
     })
 
 
@@ -199,8 +201,9 @@ def checkout_view(request):
     if cart.total_items == 0:
         return redirect('indexfile')
 
-    addresses = Address.objects.filter(customer=request.user).order_by('-is_default', '-created_at')
-    zone = DeliveryZone.objects.filter(is_active=True).first()
+    addresses = Address.objects.filter(customer=request.user).select_related('delivery_zone').order_by('-is_default', '-created_at')
+    default_addr = addresses.first()
+    zone = (default_addr.delivery_zone if default_addr and default_addr.delivery_zone else None) or DeliveryZone.objects.filter(is_active=True).first()
     slots = []
     today = timezone.localdate()
     if zone:
@@ -231,7 +234,9 @@ def orders_view(request):
 @login_required(login_url='/accounts/login/')
 def order_detail_view(request, pk):
     order = get_object_or_404(
-        Order.objects.prefetch_related('items').select_related('delivery_zone', 'delivery_slot', 'customer'),
+        Order.objects.prefetch_related('items', 'delivery_events').select_related(
+            'delivery_zone', 'delivery_slot', 'customer', 'payment', 'pooled_order__batch__delivery_partner'
+        ),
         pk=pk,
         customer=request.user
     )

@@ -13,7 +13,7 @@
                     FASTORA FLEET OPS
                 </div>
                 <h1 style="margin: 0 0 4px; font-size: 22px;">🚴 Rider Portal: {{ request.user.get_full_name|default:request.user.username }}</h1>
-                <p style="margin: 0; font-size: 13px; opacity: 0.85;">Pune Dark Store Hub • Status: <strong>ONLINE & DISPATCHABLE</strong></p>
+                <p style="margin: 0; font-size: 13px; opacity: 0.85;">Pune Dark Store Hub • Status: <strong>{% if partner %}{{ partner.get_availability_status_display|upper }}{% else %}AVAILABLE FOR DELIVERIES{% endif %}</strong></p>
             </div>
             <div>
                 <button onclick="window.location.reload()" style="background: rgba(255,255,255,0.15); border: 1px solid rgba(255,255,255,0.3); color: white; padding: 8px 14px; border-radius: 10px; font-size: 13px; font-weight: 700; cursor: pointer;">

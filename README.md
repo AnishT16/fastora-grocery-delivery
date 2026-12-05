@@ -1,6 +1,6 @@
 # Fastora
 
-Fastora is a quick-commerce grocery delivery web application built with Django and Django REST Framework. The application supports product browsing, cart management, inventory tracking, scheduled and express order delivery, payment handling, and customer memberships.
+Fastora is a quick-commerce grocery delivery web application built with Django and Django REST Framework. The application supports product browsing, cart management, inventory tracking, scheduled and express order delivery, and payment handling.
 
 ## Tech Stack
 
@@ -16,7 +16,6 @@ Fastora is a quick-commerce grocery delivery web application built with Django a
 - Shopping cart and checkout with real-time stock reservations
 - Delivery slot management and neighbourhood order pooling
 - Payment processing for Cash on Delivery (COD) and online payments
-- Fastora Plus membership plans with delivery discounts and fee waivers
 - Admin reporting dashboard for delivery metrics and order statistics
 
 ## Project Structure
@@ -29,7 +28,6 @@ Fastora/
 │   │   ├── carts/          # Shopping cart logic
 │   │   ├── delivery/       # Delivery zones, slots, pricing, and batch pooling
 │   │   ├── inventory/      # Stock tracking and reservations
-│   │   ├── memberships/    # Customer subscription plans
 │   │   ├── orders/         # Order creation and fulfillment
 │   │   ├── payment/        # Payment processing and COD configuration
 │   │   └── products/       # Product catalog and categories

@@ -133,6 +133,7 @@ class DeliverySlotsAPIView(APIView):
             'end_time': s.end_time.strftime('%H:%M'),
             'max_capacity': s.max_capacity,
             'current_bookings': s.current_bookings,
+            'available_capacity': s.available_capacity,
             'status': s.status,
             'cutoff_time': s.cutoff_time.isoformat(),
         } for s in slots]

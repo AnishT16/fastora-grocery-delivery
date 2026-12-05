@@ -45,7 +45,6 @@ INSTALLED_APPS = [
 
     # Fastora apps
     'apps.accounts',
-    'apps.memberships',
     'apps.products',
     'apps.carts',
     'apps.orders',

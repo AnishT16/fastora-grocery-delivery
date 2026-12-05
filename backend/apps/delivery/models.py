@@ -106,6 +106,10 @@ class DeliverySlot(models.Model):
         unique_together = ('zone', 'date', 'start_time', 'end_time')
 
     @property
+    def available_capacity(self):
+        return max(0, self.max_capacity - self.current_bookings)
+
+    @property
     def is_available(self):
         return (
             self.status == self.STATUS_OPEN

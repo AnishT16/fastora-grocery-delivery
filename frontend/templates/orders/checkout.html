@@ -101,6 +101,7 @@
                         </label>
                         <span style="font-size: 12px; color: #007a4d; font-weight: 700;">⚡ Rolling 60–90 Mins Batch</span>
                     </div>
+                    <div id="slot-grid-wrapper">
                     {% if slots %}
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px;">
                         {% for s in slots %}
@@ -119,6 +120,7 @@
                         ⚡ Express or next available 1–2 hour micro-batch slot will be assigned automatically.
                     </div>
                     {% endif %}
+                    </div>
                 </div>
             </div>
 
@@ -130,16 +132,17 @@
                 </div>
 
                 <div style="display: flex; flex-direction: column; gap: 10px;">
-                    <label style="display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px solid var(--accent); background: #f0fdf4; border-radius: 12px; cursor: pointer;">
-                        <input type="radio" name="payment_method" value="COD" checked>
+                    <label id="cod-option-card" style="display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px solid var(--accent); background: #f0fdf4; border-radius: 12px; cursor: pointer;">
+                        <input type="radio" id="payment-cod-radio" name="payment_method" value="COD" checked onchange="onPaymentMethodChange(this)">
                         <div>
                             <div style="font-weight: 700; font-size: 14px; color: #111;">💵 Cash / UPI on Delivery (COD)</div>
                             <div style="font-size: 12px; color: #555;">Pay via cash or any UPI app (GPay, PhonePe, Paytm) when order arrives</div>
+                            <div id="cod-restriction-msg" style="display: none; font-size: 11.5px; color: #b91c1c; margin-top: 4px; font-weight: 600;"></div>
                         </div>
                     </label>
 
-                    <label style="display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px solid #e2e8f0; background: white; border-radius: 12px; cursor: pointer;">
-                        <input type="radio" name="payment_method" value="ONLINE">
+                    <label id="online-option-card" style="display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1.5px solid #e2e8f0; background: white; border-radius: 12px; cursor: pointer;">
+                        <input type="radio" id="payment-online-radio" name="payment_method" value="ONLINE" onchange="onPaymentMethodChange(this)">
                         <div>
                             <div style="font-weight: 700; font-size: 14px; color: #111;">💳 Instant Online Payment / UPI</div>
                             <div style="font-size: 12px; color: #555;">100% secure instant checkout</div>
@@ -201,8 +204,8 @@
 <script>
     let cartSubtotal = parseFloat("{{ cart.subtotal|default:'0' }}");
     let quotes = {
-        SCHEDULED_POOLED: { final_fee: 10.00, pooled_discount: 25.00, membership_discount: 0.00, is_serviceable: true },
-        EXPRESS: { final_fee: 35.00, pooled_discount: 0.00, membership_discount: 0.00, is_serviceable: true }
+        SCHEDULED_POOLED: { final_fee: 10.00, pooled_discount: 25.00, is_serviceable: true },
+        EXPRESS: { final_fee: 35.00, pooled_discount: 0.00, is_serviceable: true }
     };
     let currentDeliveryFee = null;
 
@@ -290,6 +293,12 @@
                 const expressFee = quotes.EXPRESS.final_fee;
                 expressLabel.textContent = `Fee: ₹${expressFee.toFixed(2)}`;
 
+                const activeZoneId = quotes.SCHEDULED_POOLED.zone_id || quotes.EXPRESS.zone_id;
+                if (activeZoneId) {
+                    fetchZoneSlots(activeZoneId);
+                    fetchPaymentOptions(activeZoneId);
+                }
+
                 // Update current active option fee if user has selected one
                 const selectedOptRadio = document.querySelector('input[name="delivery_option"]:checked');
                 if (selectedOptRadio) {
@@ -309,6 +318,103 @@
         }
 
         updateTotals();
+    }
+
+    async function fetchZoneSlots(zoneId) {
+        const wrapper = document.getElementById('slot-grid-wrapper');
+        if (!wrapper) return;
+        const prevSelected = document.querySelector('input[name="selected_slot_id"]:checked')?.value;
+        try {
+            const res = await fetch(`/api/delivery/slots/?zone_id=${encodeURIComponent(zoneId)}`, {
+                headers: { 'Accept': 'application/json' }
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            const slots = (data.slots || []).slice(0, 6);
+            if (!slots.length) {
+                wrapper.innerHTML = `<div style="padding: 10px 14px; background: #fef3c7; border-radius: 8px; font-size: 12.5px; color: #92400e;">⚡ Express or next available 1–2 hour micro-batch slot will be assigned automatically.</div>`;
+                return;
+            }
+            const todayStr = "{{ today|date:'Y-m-d' }}";
+            let html = '<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px;">';
+            slots.forEach((s, idx) => {
+                const isToday = s.date === todayStr;
+                const badgeStyle = isToday ? '#007a4d; background: #e8f5e9;' : '#475569; background: #f1f5f9;';
+                const badgeLabel = isToday ? 'Today (1–2 Hrs)' : 'Tomorrow';
+                const checked = prevSelected ? (String(s.id) === String(prevSelected)) : (idx === 0);
+                const left = (s.available_capacity !== undefined) ? s.available_capacity : Math.max(0, (s.max_capacity || 0) - (s.current_bookings || 0));
+                html += `
+                    <label style="border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 10px; text-align: center; cursor: pointer; background: white; font-size: 13px; position: relative;">
+                        <input type="radio" name="selected_slot_id" value="${s.id}" ${checked ? 'checked' : ''} style="position: absolute; top: 8px; right: 8px;">
+                        <div style="font-size: 11px; font-weight: 800; color: ${badgeStyle} display: inline-block; padding: 2px 7px; border-radius: 5px; margin-bottom: 5px;">${badgeLabel}</div>
+                        <div style="font-weight: 700; color: #111;">${s.start_time} - ${s.end_time}</div>
+                        <div style="font-size: 11px; color: #007a4d; margin-top: 3px;">${left} slots left</div>
+                    </label>
+                `;
+            });
+            html += '</div>';
+            wrapper.innerHTML = html;
+        } catch (err) {
+            console.error('Error fetching zone slots', err);
+        }
+    }
+
+    async function fetchPaymentOptions(zoneId) {
+        const codRadio = document.getElementById('payment-cod-radio');
+        const onlineRadio = document.getElementById('payment-online-radio');
+        const codCard = document.getElementById('cod-option-card');
+        const codMsg = document.getElementById('cod-restriction-msg');
+        if (!codRadio || !onlineRadio) return;
+
+        try {
+            const res = await fetch(`/api/payment/config/?zone_id=${encodeURIComponent(zoneId)}&subtotal=${encodeURIComponent(cartSubtotal)}`, {
+                headers: { 'Accept': 'application/json' }
+            });
+            if (!res.ok) return;
+            const data = await res.json();
+            const opts = data.options || {};
+            if (opts.cod_enabled === false) {
+                codRadio.disabled = true;
+                if (codCard) {
+                    codCard.style.opacity = '0.65';
+                    codCard.style.cursor = 'not-allowed';
+                }
+                if (codMsg) {
+                    codMsg.textContent = opts.cod_restriction_reason || 'COD is unavailable for this order.';
+                    codMsg.style.display = 'block';
+                }
+                if (codRadio.checked) {
+                    onlineRadio.checked = true;
+                    onPaymentMethodChange(onlineRadio);
+                }
+            } else {
+                codRadio.disabled = false;
+                if (codCard) {
+                    codCard.style.opacity = '1';
+                    codCard.style.cursor = 'pointer';
+                }
+                if (codMsg) codMsg.style.display = 'none';
+            }
+        } catch (err) {
+            console.error('Error fetching payment options', err);
+        }
+    }
+
+    function onPaymentMethodChange(radio) {
+        const codCard = document.getElementById('cod-option-card');
+        const onlineCard = document.getElementById('online-option-card');
+        if (!codCard || !onlineCard) return;
+        if (radio.value === 'ONLINE') {
+            onlineCard.style.borderColor = 'var(--accent)';
+            onlineCard.style.background = '#f0fdf4';
+            codCard.style.borderColor = '#e2e8f0';
+            codCard.style.background = 'white';
+        } else {
+            codCard.style.borderColor = 'var(--accent)';
+            codCard.style.background = '#f0fdf4';
+            onlineCard.style.borderColor = '#e2e8f0';
+            onlineCard.style.background = 'white';
+        }
     }
 
     function onDeliveryOptionChange(radio) {
@@ -459,7 +565,7 @@
                 if (paymentMethod === 'ONLINE') {
                     btn.textContent = 'Simulating Payment Gateway...';
                     // Confirm payment via verification endpoint
-                    await fetch('/api/payment/verify/', {
+                    const resVerify = await fetch('/api/payment/verify/', {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
@@ -471,6 +577,14 @@
                             transaction_reference: `PAY_FAST_${data.id}_${Date.now()}`
                         })
                     });
+                    if (!resVerify.ok) {
+                        const verifyErr = await resVerify.json().catch(() => ({}));
+                        errorDiv.textContent = verifyErr.detail || verifyErr.error || 'Payment verification failed. Please check your order status.';
+                        errorDiv.style.display = 'block';
+                        btn.disabled = false;
+                        btn.textContent = 'Place Order Now ➔';
+                        return;
+                    }
                 }
 
                 showToast('Order confirmed!', '🎉');

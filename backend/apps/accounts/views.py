@@ -6,6 +6,7 @@ from rest_framework import viewsets, permissions, status
 from rest_framework.response import Response
 from rest_framework.decorators import action
 
+from apps.carts.services import merge_guest_cart
 from .forms import CustomerRegistrationForm, CustomerLoginForm
 from .models import Address
 from .serializers import (
@@ -23,8 +24,10 @@ def register_view(request):
     if request.method == 'POST':
         form = CustomerRegistrationForm(request.POST)
         if form.is_valid():
+            guest_session_key = request.session.session_key
             user = form.save()
             login(request, user)
+            merge_guest_cart(user, guest_session_key)
             messages.success(request, f"Welcome to Fastora, {user.username}!")
             return redirect('indexfile')
     else:
@@ -40,8 +43,10 @@ def login_view(request):
     if request.method == 'POST':
         form = CustomerLoginForm(request, data=request.POST)
         if form.is_valid():
+            guest_session_key = request.session.session_key
             user = form.get_user()
             login(request, user)
+            merge_guest_cart(user, guest_session_key)
             messages.success(request, f"Welcome back, {user.username}!")
             next_url = request.GET.get('next', 'indexfile')
             return redirect(next_url)
@@ -64,8 +69,10 @@ class AuthRegisterAPIView(APIView):
     def post(self, request):
         serializer = UserRegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        guest_session_key = request.session.session_key
         user = serializer.save()
         login(request, user)
+        merge_guest_cart(user, guest_session_key)
         profile_data = UserProfileSerializer(user).data
         return Response({
             'message': 'Registration successful.',
@@ -79,8 +86,10 @@ class AuthLoginAPIView(APIView):
     def post(self, request):
         serializer = UserLoginSerializer(data=request.data, context={'request': request})
         serializer.is_valid(raise_exception=True)
+        guest_session_key = request.session.session_key
         user = serializer.validated_data['user']
         login(request, user)
+        merge_guest_cart(user, guest_session_key)
         profile_data = UserProfileSerializer(user).data
         return Response({
             'message': 'Login successful.',
