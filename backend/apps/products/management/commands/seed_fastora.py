@@ -1,15 +1,24 @@
 import os
 import urllib.request
 from django.conf import settings
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from datetime import timedelta, time
 from decimal import Decimal
 
-from apps.accounts.models import User
+from apps.accounts.models import Address, User
 from apps.products.models import Category, Product
 from apps.inventory.models import Inventory
-from apps.delivery.models import DeliveryZone, DeliverySlot, DeliveryFeeRule
+from apps.delivery.models import (
+    DeliveryBatch,
+    DeliveryFeeRule,
+    DeliveryPartner,
+    DeliverySlot,
+    DeliveryZone,
+    PooledOrder,
+)
+from apps.orders.models import Order, OrderItem
+from apps.payment.models import Payment
 
 
 class Command(BaseCommand):
@@ -19,19 +28,23 @@ class Command(BaseCommand):
         self.stdout.write("Seeding Fastora data...")
 
         # 1. Admin Superuser
-        admin_user, created = User.objects.get_or_create(
-            username='admin',
-            defaults={
-                'email': 'admin@fastora.local',
-                'role': User.ROLE_ADMIN,
-                'is_staff': True,
-                'is_superuser': True,
-            }
-        )
-        if created:
-            admin_user.set_password('admin123')
-            admin_user.save()
-            self.stdout.write(self.style.SUCCESS("Created admin user (admin / admin123)"))
+        admin_user = User.objects.filter(username='admin').first()
+        if admin_user is None:
+            admin_password = os.environ.get('SEED_ADMIN_PASSWORD', '').strip()
+            if not admin_password:
+                if settings.DEBUG:
+                    admin_password = 'admin123'
+                else:
+                    raise CommandError(
+                        "SEED_ADMIN_PASSWORD environment variable must be set when DEBUG is False."
+                    )
+            admin_user = User.objects.create_superuser(
+                username='admin',
+                email='admin@fastora.local',
+                password=admin_password,
+                role=User.ROLE_ADMIN,
+            )
+            self.stdout.write(self.style.SUCCESS("Created admin user 'admin'"))
 
         # 2. Categories
         categories_data = [
@@ -401,5 +414,154 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS("Configured Slots and Smart Fee Rules for Pune Hubs."))
         self.stdout.write(self.style.SUCCESS("Configured Smart Delivery Fee Rules (Express + Pooled)."))
+
+        # 7. Portfolio Demo Accounts (idempotent)
+        demo_accounts = [
+            {
+                'username': 'demo_customer',
+                'email': 'demo_customer@fastora.local',
+                'role': User.ROLE_CUSTOMER,
+                'phone': '9876543210',
+            },
+            {
+                'username': 'demo_dispatcher',
+                'email': 'demo_dispatcher@fastora.local',
+                'role': User.ROLE_DISPATCHER,
+                'phone': '9876543211',
+            },
+            {
+                'username': 'demo_rider',
+                'email': 'demo_rider@fastora.local',
+                'role': User.ROLE_DELIVERY_PARTNER,
+                'phone': '9876543212',
+            },
+        ]
+        demo_users = {}
+        for acc in demo_accounts:
+            user_obj, created_demo = User.objects.get_or_create(
+                username=acc['username'],
+                defaults={
+                    'email': acc['email'],
+                    'role': acc['role'],
+                    'phone': acc['phone'],
+                }
+            )
+            if created_demo or not user_obj.has_usable_password():
+                user_obj.set_password('Demo@1234')
+                user_obj.save()
+            demo_users[acc['username']] = user_obj
+
+        demo_customer = demo_users['demo_customer']
+        demo_rider = demo_users['demo_rider']
+
+        primary_zone = active_zones[0]
+        Address.objects.get_or_create(
+            customer=demo_customer,
+            title='Demo Home',
+            defaults={
+                'street_address': 'Flat 302, Green Valley, Paud Road, Kothrud',
+                'city': 'Pune',
+                'state': 'Maharashtra',
+                'postal_code': '411038',
+                'latitude': Decimal('18.508500'),
+                'longitude': Decimal('73.811000'),
+                'delivery_zone': primary_zone,
+                'is_default': True,
+            }
+        )
+        DeliveryPartner.objects.get_or_create(
+            user=demo_rider,
+            defaults={
+                'availability_status': DeliveryPartner.STATUS_AVAILABLE,
+                'vehicle_type': 'Electric Scooter',
+                'current_lat': Decimal('18.507400'),
+                'current_lng': Decimal('73.807700'),
+            }
+        )
+        self.stdout.write(self.style.SUCCESS("Seeded portfolio demo accounts (demo_customer, demo_dispatcher, demo_rider)."))
+
+        # 8. Sample DRAFT Pooled Batch & Orders for Dispatcher Console
+        if not DeliveryBatch.objects.filter(status=DeliveryBatch.STATUS_DRAFT).exists():
+            sample_slot = (
+                DeliverySlot.objects.filter(zone=primary_zone, status=DeliverySlot.STATUS_OPEN)
+                .order_by('date', 'start_time')
+                .first()
+                or DeliverySlot.objects.filter(zone=primary_zone).order_by('-date', 'start_time').first()
+            )
+            sample_products = list(Product.objects.select_related('inventory').order_by('id')[:2])
+            if sample_slot and sample_products:
+                draft_batch = DeliveryBatch.objects.create(
+                    zone=primary_zone,
+                    slot=sample_slot,
+                    status=DeliveryBatch.STATUS_DRAFT,
+                    max_orders=15,
+                )
+                sample_stops = [
+                    {
+                        'street_address': 'Flat 302, Green Valley, Kothrud',
+                        'postal_code': '411038',
+                        'latitude': 18.5085,
+                        'longitude': 73.8110,
+                    },
+                    {
+                        'street_address': 'Bungalow 14, Ideal Colony, Paud Road',
+                        'postal_code': '411038',
+                        'latitude': 18.5122,
+                        'longitude': 73.8165,
+                    },
+                ]
+                for idx, stop in enumerate(sample_stops, start=1):
+                    prod = sample_products[(idx - 1) % len(sample_products)]
+                    unit_price = prod.inventory.price if hasattr(prod, 'inventory') else Decimal('50.00')
+                    qty = 2
+                    subtotal = unit_price * qty
+                    delivery_fee = Decimal('10.00')
+                    total = subtotal + delivery_fee
+                    order = Order.objects.create(
+                        customer=demo_customer,
+                        subtotal=subtotal,
+                        delivery_fee=delivery_fee,
+                        discount_amount=Decimal('15.00'),
+                        total=total,
+                        delivery_option=Order.DELIVERY_SCHEDULED_POOLED,
+                        payment_method=Order.PAYMENT_METHOD_COD,
+                        delivery_zone=primary_zone,
+                        delivery_slot=sample_slot,
+                        address_snapshot={
+                            'title': f'Demo Stop {idx}',
+                            'street_address': stop['street_address'],
+                            'city': 'Pune',
+                            'state': 'Maharashtra',
+                            'postal_code': stop['postal_code'],
+                            'latitude': stop['latitude'],
+                            'longitude': stop['longitude'],
+                        },
+                        pricing_rule_snapshot={'delivery_option': 'SCHEDULED_POOLED', 'final_fee': 10.0},
+                        status=Order.STATUS_PACKING,
+                    )
+                    OrderItem.objects.create(
+                        order=order,
+                        product=prod,
+                        product_name_snapshot=prod.name,
+                        unit_snapshot=prod.unit,
+                        quantity=qty,
+                        unit_price_snapshot=unit_price,
+                        total_price=subtotal,
+                    )
+                    Payment.objects.create(
+                        order=order,
+                        payment_method=Payment.METHOD_COD,
+                        transaction_reference=f"COD_SEED_{order.id}",
+                        amount=total,
+                        status=Payment.STATUS_COD_PENDING,
+                    )
+                    PooledOrder.objects.create(
+                        order=order,
+                        batch=draft_batch,
+                        sequence=idx,
+                        status=PooledOrder.STATUS_QUEUED,
+                    )
+                self.stdout.write(self.style.SUCCESS(f"Created sample DRAFT batch #{draft_batch.id} with 2 pooled orders."))
+
         self.stdout.write(self.style.SUCCESS("All Fastora seed data created successfully!"))
 

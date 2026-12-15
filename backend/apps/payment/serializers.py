@@ -30,8 +30,11 @@ class PaymentSerializer(serializers.ModelSerializer):
 class PaymentVerificationInputSerializer(serializers.Serializer):
     """Input validation for gateway webhook / transaction verification"""
     order_id = serializers.IntegerField(required=True)
+    razorpay_order_id = serializers.CharField(required=False, allow_blank=True, default="")
+    razorpay_payment_id = serializers.CharField(required=False, allow_blank=True, default="")
+    razorpay_signature = serializers.CharField(required=False, allow_blank=True, default="")
     transaction_reference = serializers.CharField(required=False, allow_blank=True, default="")
-    payment_status = serializers.ChoiceField(choices=['SUCCESS', 'FAILED', 'success', 'failed'], default='SUCCESS')
+    payment_status = serializers.ChoiceField(choices=['SUCCESS', 'FAILED', 'success', 'failed'], required=False, default='SUCCESS')
     gateway_payload = serializers.DictField(required=False, default=dict)
 
 

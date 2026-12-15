@@ -10,8 +10,9 @@ venv/
 env/
 .env
 
-# Media
+# Media & Static build
 media/
+staticfiles/
 
 # Agent and tooling files
 .agent/
