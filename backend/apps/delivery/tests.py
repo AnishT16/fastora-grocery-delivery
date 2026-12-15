@@ -1,6 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import time, timedelta
 from decimal import Decimal
-from django.test import TestCase
+import threading
+from django.db import connections
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
@@ -15,13 +18,14 @@ from apps.delivery.models import (
 )
 from apps.delivery.services.pricing_service import calculate_delivery_quote
 from apps.delivery.services.pooling_service import release_batch, run_batch_matching
+from apps.delivery.services.slot_service import reserve_slot_capacity
 from apps.delivery.services.zone_service import get_serviceable_zone
 from apps.inventory.models import Inventory
 from apps.inventory.services import reserve_stock
 from apps.orders.models import Order, OrderItem
 from apps.payment.models import Payment
 from apps.products.models import Category, Product
-from common.exceptions import ZoneNotServiceableError
+from common.exceptions import SlotNotAvailableError, ZoneNotServiceableError
 
 
 class DeliveryPoolingAndFulfillmentTests(TestCase):
@@ -250,3 +254,48 @@ class DeliveryPoolingAndFulfillmentTests(TestCase):
         self.assertEqual(self.partner.availability_status, DeliveryPartner.STATUS_AVAILABLE)
         self.assertEqual(self.inventory.reserved_quantity, 0)
         self.assertEqual(self.inventory.quantity_available, 9)
+
+
+class ConcurrentSlotReservationTests(TransactionTestCase):
+    def setUp(self):
+        self.zone = DeliveryZone.objects.create(
+            name='Slot Concurrency Hub',
+            postal_codes=['411038'],
+            is_active=True,
+        )
+        self.slot = DeliverySlot.objects.create(
+            zone=self.zone,
+            date=timezone.localdate() + timedelta(days=1),
+            start_time=time(16, 0),
+            end_time=time(17, 0),
+            max_capacity=2,
+            current_bookings=1,
+            cutoff_time=timezone.now() + timedelta(hours=12),
+        )
+
+    def test_simultaneous_reservations_for_last_slot_prevent_overbooking(self):
+        barrier = threading.Barrier(2)
+        connections.close_all()
+
+        def attempt_reserve(_idx):
+            try:
+                barrier.wait(timeout=5)
+                reserved = reserve_slot_capacity(self.slot.id)
+                return ('BOOKED', reserved.current_bookings)
+            except SlotNotAvailableError as exc:
+                return ('REJECTED', str(exc))
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(attempt_reserve, [1, 2]))
+
+        booked = [o for o in outcomes if o[0] == 'BOOKED']
+        rejected = [o for o in outcomes if o[0] == 'REJECTED']
+
+        self.assertEqual(len(booked), 1, msg=f"Unexpected outcomes: {outcomes}")
+        self.assertEqual(len(rejected), 1, msg=f"Unexpected outcomes: {outcomes}")
+
+        self.slot.refresh_from_db()
+        self.assertEqual(self.slot.current_bookings, 2)
+        self.assertEqual(self.slot.status, DeliverySlot.STATUS_FULL)

@@ -201,7 +201,9 @@
 
 </div>
 
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 <script>
+    let pendingOnlineOrderId = null;
     let cartSubtotal = parseFloat("{{ cart.subtotal|default:'0' }}");
     let quotes = {
         SCHEDULED_POOLED: { final_fee: 10.00, pooled_discount: 25.00, is_serviceable: true },
@@ -551,40 +553,123 @@
         }
 
         try {
-            const res = await fetch('/api/orders/', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRFToken': csrftoken,
-                },
-                body: JSON.stringify(payload)
-            });
+            let orderId = pendingOnlineOrderId;
+            let resOk = Boolean(orderId);
+            let data = orderId ? { id: orderId } : null;
 
-            const data = await res.json();
-            if (res.ok && data.id) {
+            if (!orderId) {
+                const res = await fetch('/api/orders/', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'X-CSRFToken': csrftoken,
+                    },
+                    body: JSON.stringify(payload)
+                });
+                data = await res.json().catch(() => ({}));
+                resOk = res.ok;
+            }
+
+            if (resOk && data && data.id) {
                 if (paymentMethod === 'ONLINE') {
-                    btn.textContent = 'Simulating Payment Gateway...';
-                    // Confirm payment via verification endpoint
-                    const resVerify = await fetch('/api/payment/verify/', {
+                    pendingOnlineOrderId = data.id;
+                    btn.textContent = 'Initializing Razorpay Checkout...';
+
+                    const resCreate = await fetch('/api/payment/create/', {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
                             'X-CSRFToken': csrftoken,
                         },
-                        body: JSON.stringify({
-                            order_id: data.id,
-                            payment_status: 'SUCCESS',
-                            transaction_reference: `PAY_FAST_${data.id}_${Date.now()}`
-                        })
+                        body: JSON.stringify({ order_id: data.id })
                     });
-                    if (!resVerify.ok) {
-                        const verifyErr = await resVerify.json().catch(() => ({}));
-                        errorDiv.textContent = verifyErr.detail || verifyErr.error || 'Payment verification failed. Please check your order status.';
+                    const paymentData = await resCreate.json().catch(() => ({}));
+                    const rzpOrderId = paymentData.razorpay_order_id || paymentData.gateway_order_id;
+
+                    if (!resCreate.ok || !paymentData.key_id || !rzpOrderId) {
+                        errorDiv.textContent = paymentData.detail || paymentData.error || 'Unable to initialize Razorpay checkout. Please try again.';
                         errorDiv.style.display = 'block';
                         btn.disabled = false;
                         btn.textContent = 'Place Order Now ➔';
                         return;
                     }
+
+                    if (typeof Razorpay === 'undefined') {
+                        errorDiv.textContent = 'Razorpay Checkout SDK could not be loaded. Please check your network and retry.';
+                        errorDiv.style.display = 'block';
+                        btn.disabled = false;
+                        btn.textContent = 'Place Order Now ➔';
+                        return;
+                    }
+
+                    const rzpOptions = {
+                        key: paymentData.key_id,
+                        amount: paymentData.amount_paise || Math.round(Number(paymentData.amount || 0) * 100),
+                        currency: paymentData.currency || 'INR',
+                        name: 'Fastora',
+                        description: `Order #${data.id}`,
+                        order_id: rzpOrderId,
+                        prefill: {
+                            name: "{{ request.user.get_full_name|default:request.user.username|escapejs }}",
+                            email: "{{ request.user.email|default:''|escapejs }}",
+                            contact: "{{ request.user.phone|default:''|escapejs }}"
+                        },
+                        theme: { color: '#00d68f' },
+                        handler: async function (response) {
+                            btn.textContent = 'Verifying Payment...';
+                            try {
+                                const resVerify = await fetch('/api/payment/verify/', {
+                                    method: 'POST',
+                                    headers: {
+                                        'Content-Type': 'application/json',
+                                        'X-CSRFToken': csrftoken,
+                                    },
+                                    body: JSON.stringify({
+                                        order_id: data.id,
+                                        razorpay_order_id: response.razorpay_order_id,
+                                        razorpay_payment_id: response.razorpay_payment_id,
+                                        razorpay_signature: response.razorpay_signature,
+                                    })
+                                });
+                                const verifyData = await resVerify.json().catch(() => ({}));
+                                if (!resVerify.ok) {
+                                    errorDiv.textContent = verifyData.detail || verifyData.error || 'Payment verification failed. Please check your order status.';
+                                    errorDiv.style.display = 'block';
+                                    btn.disabled = false;
+                                    btn.textContent = 'Place Order Now ➔';
+                                    return;
+                                }
+                                pendingOnlineOrderId = null;
+                                showToast('Order confirmed!', '🎉');
+                                window.location.href = `/orders/${data.id}/`;
+                            } catch (verifyErr) {
+                                console.error('Payment verify error', verifyErr);
+                                errorDiv.textContent = 'Network error verifying payment. Please check your order status.';
+                                errorDiv.style.display = 'block';
+                                btn.disabled = false;
+                                btn.textContent = 'Place Order Now ➔';
+                            }
+                        },
+                        modal: {
+                            ondismiss: function () {
+                                errorDiv.textContent = `Payment cancelled for Order #${data.id}. Click "Place Order Now" to retry payment.`;
+                                errorDiv.style.display = 'block';
+                                btn.disabled = false;
+                                btn.textContent = 'Place Order Now ➔';
+                            }
+                        }
+                    };
+
+                    const rzp = new Razorpay(rzpOptions);
+                    rzp.on('payment.failed', function (resp) {
+                        const errReason = (resp && resp.error && resp.error.description) || 'Online payment failed. Please retry.';
+                        errorDiv.textContent = errReason;
+                        errorDiv.style.display = 'block';
+                        btn.disabled = false;
+                        btn.textContent = 'Place Order Now ➔';
+                    });
+                    rzp.open();
+                    return;
                 }
 
                 showToast('Order confirmed!', '🎉');

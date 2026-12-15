@@ -10,8 +10,9 @@ venv/
 env/
 .env
 
-# Media
+# Media & Static build
 media/
+staticfiles/
 
 # Agent and tooling files
 .agent/
@@ -28,3 +29,6 @@ scripts/
 # IDE
 .vscode/
 .idea/
+.neon
+node_modules/
+.env.local

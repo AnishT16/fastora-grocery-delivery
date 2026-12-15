@@ -68,3 +68,60 @@ class AccountsSecurityAndAddressTests(TestCase):
         addr2 = Address.objects.get(id=res2.data['id'])
         self.assertFalse(addr1.is_default)
         self.assertTrue(addr2.is_default)
+
+    def test_login_blocks_external_next_redirects(self):
+        User.objects.create_user(
+            username='login_cust',
+            email='login_cust@example.com',
+            password='StrongPassword@123',
+            role=User.ROLE_CUSTOMER,
+        )
+
+        malicious_targets = [
+            'https://evil.example.com/phish',
+            'http://evil.example.com',
+            '//evil.example.com/path',
+            '///evil.example.com',
+            'javascript:alert(1)',
+        ]
+
+        for bad_next in malicious_targets:
+            self.client.logout()
+            res_post = self.client.post('/accounts/login/', {
+                'username': 'login_cust',
+                'password': 'StrongPassword@123',
+                'next': bad_next,
+            })
+            self.assertEqual(res_post.status_code, 302)
+            self.assertEqual(res_post['Location'], '/')
+
+            self.client.logout()
+            res_get = self.client.post(f'/accounts/login/?next={bad_next}', {
+                'username': 'login_cust',
+                'password': 'StrongPassword@123',
+            })
+            self.assertEqual(res_get.status_code, 302)
+            self.assertEqual(res_get['Location'], '/')
+
+    def test_login_allows_safe_relative_next_redirect(self):
+        User.objects.create_user(
+            username='safe_login_cust',
+            email='safe_login@example.com',
+            password='StrongPassword@123',
+            role=User.ROLE_CUSTOMER,
+        )
+        res = self.client.post('/accounts/login/', {
+            'username': 'safe_login_cust',
+            'password': 'StrongPassword@123',
+            'next': '/checkout/',
+        })
+        self.assertEqual(res.status_code, 302)
+        self.assertEqual(res['Location'], '/checkout/')
+
+    def test_login_page_displays_demo_credentials_card(self):
+        res = self.client.get('/accounts/login/')
+        self.assertEqual(res.status_code, 200)
+        self.assertContains(res, 'demo_customer')
+        self.assertContains(res, 'demo_dispatcher')
+        self.assertContains(res, 'demo_rider')
+        self.assertContains(res, 'Demo@1234')

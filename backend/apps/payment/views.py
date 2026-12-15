@@ -1,6 +1,10 @@
 import hashlib
 import hmac
+import os
+from decimal import Decimal
 
+import razorpay
+import requests
 from django.conf import settings
 from rest_framework import status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -8,6 +12,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.delivery.models import DeliveryZone
+from apps.delivery.views import IsDeliveryPartnerUser
 from apps.orders.models import Order
 from .models import Payment, PaymentConfig
 from .serializers import (
@@ -21,12 +26,32 @@ from .serializers import (
 from .services import (
     collect_cod_payment,
     get_payment_options_for_checkout,
+    is_delivery_partner_assigned_to_order,
+    is_privileged_cod_collector,
     verify_online_payment,
 )
 
 
+def _get_razorpay_client():
+    """Return an initialized Razorpay SDK client and key_id from Django settings or env."""
+    key_id = (getattr(settings, 'RAZORPAY_KEY_ID', '') or os.environ.get('RAZORPAY_KEY_ID', '')).strip()
+    key_secret = (getattr(settings, 'RAZORPAY_KEY_SECRET', '') or os.environ.get('RAZORPAY_KEY_SECRET', '')).strip()
+    if not key_id or not key_secret:
+        return None, ''
+    return razorpay.Client(auth=(key_id, key_secret)), key_id
+
+
+class IsDeliveryPartnerOrDispatcher(IsDeliveryPartnerUser):
+    """Requires an authenticated delivery partner, staff member, or dispatcher."""
+
+    def has_permission(self, request, view):
+        if super().has_permission(request, view):
+            return True
+        return is_privileged_cod_collector(request.user)
+
+
 class PaymentVerificationWebhookView(APIView):
-    # Verifies online payment status for an authenticated customer's order (or staff)
+    # Verifies online payment status via Razorpay signature for an authenticated customer's order (or staff)
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
@@ -44,15 +69,57 @@ class PaymentVerificationWebhookView(APIView):
         if not (request.user.is_staff or order.customer_id == request.user.id):
             return Response({'error': "You do not have permission to verify payment for this order."}, status=status.HTTP_403_FORBIDDEN)
 
-        txn_ref = data.get('transaction_reference') or f"GATEWAY_VERIFIED_{order_id}"
-        payment_status = data.get('payment_status', 'SUCCESS')
-        payload = data.get('gateway_payload', {})
+        payload = data.get('gateway_payload') if isinstance(data.get('gateway_payload'), dict) else {}
+        rzp_order_id = (data.get('razorpay_order_id') or payload.get('razorpay_order_id') or '').strip()
+        rzp_payment_id = (data.get('razorpay_payment_id') or payload.get('razorpay_payment_id') or '').strip()
+        rzp_signature = (data.get('razorpay_signature') or payload.get('razorpay_signature') or '').strip()
+
+        if not (rzp_order_id and rzp_payment_id and rzp_signature):
+            return Response(
+                {'error': "razorpay_order_id, razorpay_payment_id, and razorpay_signature are required for payment verification."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        client, _ = _get_razorpay_client()
+        if client is None:
+            return Response(
+                {'error': "Razorpay payment gateway is not configured."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        payment_record = Payment.objects.filter(order=order).first()
+        if not payment_record:
+            return Response({'error': f"No payment record found for Order #{order_id}."}, status=status.HTTP_404_NOT_FOUND)
+
+        expected_rzp_order_id = (payment_record.gateway_response or {}).get('razorpay_order_id')
+        if expected_rzp_order_id and expected_rzp_order_id != rzp_order_id:
+            return Response(
+                {'error': "Razorpay order ID does not match this order."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            client.utility.verify_payment_signature({
+                'razorpay_order_id': rzp_order_id,
+                'razorpay_payment_id': rzp_payment_id,
+                'razorpay_signature': rzp_signature,
+            })
+        except razorpay.errors.SignatureVerificationError:
+            return Response({'error': "Invalid Razorpay payment signature."}, status=status.HTTP_400_BAD_REQUEST)
+
+        merged_payload = dict(payment_record.gateway_response or {})
+        merged_payload.update(payload)
+        merged_payload.update({
+            'razorpay_order_id': rzp_order_id,
+            'razorpay_payment_id': rzp_payment_id,
+            'razorpay_signature': rzp_signature,
+        })
 
         payment = verify_online_payment(
             order_id=order_id,
-            transaction_reference=txn_ref,
-            payment_status=payment_status,
-            raw_gateway_payload=payload
+            transaction_reference=rzp_payment_id,
+            payment_status='SUCCESS',
+            raw_gateway_payload=merged_payload,
         )
 
         return Response(
@@ -67,14 +134,25 @@ class PaymentVerificationWebhookView(APIView):
 
 
 class CODCollectionConfirmView(APIView):
-    # Allows delivery partners to confirm cash collection
-    permission_classes = [IsAuthenticated]
+    # Allows assigned delivery partners, dispatchers, or staff to confirm cash collection
+    permission_classes = [IsDeliveryPartnerOrDispatcher]
 
     def post(self, request):
         serializer = CODCollectionInputSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
         order_id = serializer.validated_data['order_id']
+        try:
+            order = Order.objects.select_related('pooled_order__batch').get(id=order_id)
+        except Order.DoesNotExist:
+            return Response({'error': f"Order #{order_id} not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if not is_privileged_cod_collector(request.user) and not is_delivery_partner_assigned_to_order(order, request.user):
+            return Response(
+                {'error': "You are not assigned to collect COD for this order."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         payment = collect_cod_payment(order_id=order_id, delivery_partner_user=request.user)
 
         return Response(
@@ -112,7 +190,7 @@ class PaymentConfigView(APIView):
 
 
 class PaymentCreateView(APIView):
-    # Initializes online payment order for checkout
+    # Initializes online payment order for checkout using Razorpay SDK
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
@@ -128,6 +206,9 @@ class PaymentCreateView(APIView):
         except Order.DoesNotExist:
             return Response({'error': f"Order #{order_id} not found."}, status=status.HTTP_404_NOT_FOUND)
 
+        if order.status == Order.STATUS_CANCELLED:
+            return Response({'error': f"Cannot initialize payment for cancelled Order #{order_id}."}, status=status.HTTP_400_BAD_REQUEST)
+
         payment, _ = Payment.objects.get_or_create(
             order=order,
             defaults={
@@ -138,16 +219,56 @@ class PaymentCreateView(APIView):
             }
         )
 
-        gateway_order_id = f"rzp_order_{order.id}_{payment.id}"
+        if payment.status == Payment.STATUS_SUCCESS:
+            return Response({'error': f"Order #{order.id} is already paid."}, status=status.HTTP_400_BAD_REQUEST)
+
+        client, key_id = _get_razorpay_client()
+        if client is None:
+            return Response(
+                {'error': "Razorpay payment gateway is not configured."},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        amount_paise = int((payment.amount * Decimal('100')).to_integral_value())
+        try:
+            rzp_order = client.order.create({
+                'amount': amount_paise,
+                'currency': payment.currency or 'INR',
+                'receipt': f"order_{order.id}_{payment.id}",
+                'notes': {
+                    'order_id': str(order.id),
+                    'customer_id': str(order.customer_id),
+                },
+            })
+        except (
+            razorpay.errors.BadRequestError,
+            razorpay.errors.GatewayError,
+            razorpay.errors.ServerError,
+            requests.exceptions.RequestException,
+        ) as exc:
+            return Response(
+                {'error': f"Failed to initialize Razorpay order: {exc}"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        gateway_order_id = rzp_order['id']
+        gateway_response = dict(payment.gateway_response or {})
+        gateway_response['razorpay_order_id'] = gateway_order_id
+        gateway_response['razorpay_receipt'] = rzp_order.get('receipt')
+        payment.gateway_response = gateway_response
+        payment.save(update_fields=['gateway_response', 'updated_at'])
+
         return Response({
             'message': 'Payment gateway order initialized.',
             'order_id': order.id,
             'amount': float(payment.amount),
-            'currency': payment.currency,
+            'amount_paise': rzp_order.get('amount', amount_paise),
+            'currency': rzp_order.get('currency', payment.currency),
             'transaction_reference': payment.transaction_reference,
             'gateway_order_id': gateway_order_id,
+            'razorpay_order_id': gateway_order_id,
             'payment_status': payment.status,
-            'key_id': 'rzp_test_fastora_checkout',
+            'key_id': key_id,
         }, status=status.HTTP_200_OK)
 
 
