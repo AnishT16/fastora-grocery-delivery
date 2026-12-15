@@ -1,6 +1,7 @@
 import os
 import urllib.request
 from django.conf import settings
+from django.core.files.base import ContentFile
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 from datetime import timedelta, time
@@ -287,10 +288,24 @@ class Command(BaseCommand):
                 }
             )
 
-            # Check if local image exists or needs to be set
+            # Check if local image exists or needs to be set/uploaded
             local_filename = f"{prod.slug}.jpg"
             local_path = media_products_dir / local_filename
-            if local_path.exists():
+            if getattr(settings, 'USE_CLOUDINARY_MEDIA', False):
+                if not prod.image:
+                    image_bytes = None
+                    if local_path.exists():
+                        image_bytes = local_path.read_bytes()
+                    elif p.get('img'):
+                        try:
+                            req = urllib.request.Request(p['img'], headers={'User-Agent': 'Mozilla/5.0'})
+                            with urllib.request.urlopen(req, timeout=8) as r:
+                                image_bytes = r.read()
+                        except Exception:
+                            image_bytes = None
+                    if image_bytes:
+                        prod.image.save(local_filename, ContentFile(image_bytes), save=True)
+            elif local_path.exists():
                 prod.image = f"products/{local_filename}"
                 prod.save(update_fields=['image'])
             elif p.get('img'):

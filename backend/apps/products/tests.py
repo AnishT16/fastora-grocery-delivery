@@ -69,6 +69,7 @@ class ProductCatalogAndStorefrontTests(TestCase):
                 call_command('seed_fastora')
         self.assertFalse(User.objects.filter(username='admin').exists())
 
+    @override_settings(USE_CLOUDINARY_MEDIA=False)
     @patch('apps.products.management.commands.seed_fastora.urllib.request.urlopen')
     def test_seed_fastora_creates_demo_accounts_and_draft_batch_idempotently(self, _mock_urlopen):
         with patch.dict(os.environ, {'SEED_ADMIN_PASSWORD': 'SeedAdmin@1234'}, clear=False):
