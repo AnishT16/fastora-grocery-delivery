@@ -1,13 +1,15 @@
 from rest_framework import serializers
 from .models import Cart, CartItem
 from apps.products.models import Product
+from apps.products.serializers import ProductImageSerializerMixin
 
 
-class CartProductSummarySerializer(serializers.ModelSerializer):
+class CartProductSummarySerializer(ProductImageSerializerMixin, serializers.ModelSerializer):
     """Compact product details embedded inside cart items"""
     price = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
     stock_status = serializers.CharField(read_only=True)
     quantity_available = serializers.IntegerField(read_only=True)
+    display_image_url = serializers.CharField(read_only=True)
 
     class Meta:
         model = Product
@@ -22,6 +24,7 @@ class CartProductSummarySerializer(serializers.ModelSerializer):
             'quantity_available',
             'image',
             'image_url',
+            'display_image_url',
         ]
 
 

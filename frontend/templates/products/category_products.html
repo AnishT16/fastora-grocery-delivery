@@ -300,10 +300,9 @@
                 <a href="{% url 'product_detail' prod.id %}" style="text-decoration: none; color: inherit; display: block;">
                     <!-- Product Image -->
                     <div class="product-img-box">
-                        {% if prod.image %}
-                            <img src="{{ prod.image.url }}" alt="{{ prod.name }}">
-                        {% elif prod.image_url %}
-                            <img src="{{ prod.image_url }}" alt="{{ prod.name }}">
+                        {% if prod.display_image_url %}
+                            <img src="{{ prod.display_image_url }}" alt="{{ prod.name }}" data-fallback-url="{{ prod.image_url|default:'' }}" onerror="handleProductImageError(this)">
+                            <span class="icon-placeholder img-fallback-icon" style="display: none;">{{ category.icon|default:'📦' }}</span>
                         {% else %}
                             <span class="icon-placeholder">{{ category.icon|default:'📦' }}</span>
                         {% endif %}

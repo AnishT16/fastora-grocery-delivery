@@ -14,12 +14,15 @@
         <div
             style="background: white; border-radius: 12px; padding: 15px; box-shadow: 0 4px 12px rgba(0,0,0,0.05); display: flex; flex-direction: column; justify-content: space-between;">
             <a href="{% url 'product_detail' product.id %}" style="text-decoration: none; color: inherit; display: block;">
-                {% if product.image %}
-                <img src="{{ product.image.url }}" alt="{{ product.name }}"
+                {% if product.display_image_url %}
+                <img src="{{ product.display_image_url }}" alt="{{ product.name }}"
+                    data-fallback-url="{{ product.image_url|default:'' }}"
+                    onerror="handleProductImageError(this)"
                     style="width: 100%; height: 130px; object-fit: contain; border-radius: 8px;">
-                {% elif product.image_url %}
-                <img src="{{ product.image_url }}" alt="{{ product.name }}"
-                    style="width: 100%; height: 130px; object-fit: contain; border-radius: 8px;">
+                <div class="img-fallback-icon"
+                    style="display: none; width: 100%; height: 130px; background: #f0f4f8; align-items: center; justify-content: center; font-size: 32px; border-radius: 8px;">
+                    {{ product.category.icon|default:'📦' }}
+                </div>
                 {% else %}
                 <div
                     style="width: 100%; height: 130px; background: #f0f4f8; display: flex; align-items: center; justify-content: center; font-size: 32px; border-radius: 8px;">

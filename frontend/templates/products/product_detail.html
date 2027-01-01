@@ -19,10 +19,9 @@
         
         <!-- Image Area -->
         <div style="background: #f8fafc; border-radius: 16px; padding: 25px; display: flex; align-items: center; justify-content: center; min-height: 320px; border: 1px solid #edf2f7;">
-            {% if product.image %}
-                <img src="{{ product.image.url }}" alt="{{ product.name }}" style="max-width: 100%; max-height: 280px; object-fit: contain;">
-            {% elif product.image_url %}
-                <img src="{{ product.image_url }}" alt="{{ product.name }}" style="max-width: 100%; max-height: 280px; object-fit: contain;">
+            {% if product.display_image_url %}
+                <img src="{{ product.display_image_url }}" alt="{{ product.name }}" data-fallback-url="{{ product.image_url|default:'' }}" onerror="handleProductImageError(this)" style="max-width: 100%; max-height: 280px; object-fit: contain;">
+                <div class="img-fallback-icon" style="display: none; font-size: 80px; align-items: center; justify-content: center;">{{ product.category.icon|default:'📦' }}</div>
             {% else %}
                 <div style="font-size: 80px;">{{ product.category.icon|default:'📦' }}</div>
             {% endif %}
@@ -107,10 +106,9 @@
             <div style="background: white; border-radius: 14px; padding: 14px; box-shadow: 0 3px 12px rgba(0,0,0,0.04); display: flex; flex-direction: column; justify-content: space-between;">
                 <a href="{% url 'product_detail' rel.id %}" style="text-decoration: none; color: inherit;">
                     <div style="height: 120px; background: #f8fafc; border-radius: 10px; display: flex; align-items: center; justify-content: center; margin-bottom: 10px;">
-                        {% if rel.image %}
-                            <img src="{{ rel.image.url }}" alt="{{ rel.name }}" style="max-height: 100px; max-width: 100%; object-fit: contain;">
-                        {% elif rel.image_url %}
-                            <img src="{{ rel.image_url }}" alt="{{ rel.name }}" style="max-height: 100px; max-width: 100%; object-fit: contain;">
+                        {% if rel.display_image_url %}
+                            <img src="{{ rel.display_image_url }}" alt="{{ rel.name }}" data-fallback-url="{{ rel.image_url|default:'' }}" onerror="handleProductImageError(this)" style="max-height: 100px; max-width: 100%; object-fit: contain;">
+                            <div class="img-fallback-icon" style="display: none; font-size: 32px; align-items: center; justify-content: center;">{{ rel.category.icon|default:'📦' }}</div>
                         {% else %}
                             <div style="font-size: 32px;">{{ rel.category.icon|default:'📦' }}</div>
                         {% endif %}

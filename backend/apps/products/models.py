@@ -1,3 +1,6 @@
+from pathlib import Path
+
+from django.conf import settings
 from django.db import models
 from django.utils.text import slugify
 
@@ -83,6 +86,41 @@ class Product(models.Model):
         if hasattr(self, 'inventory') and self.inventory:
             return self.inventory.status
         return 'OUT_OF_STOCK'
+
+    @property
+    def display_image_url(self):
+        """Return a reachable URL for the product image across local and Cloudinary backends."""
+        if self.image:
+            image_name = str(self.image.name or '').replace('\\', '/').lstrip('/')
+            if image_name.startswith(('http://', 'https://')):
+                return image_name
+
+            use_cloudinary = getattr(settings, 'USE_CLOUDINARY_MEDIA', False)
+            if use_cloudinary:
+                if image_name.startswith('media/'):
+                    return self.image.url
+                local_path = Path(settings.MEDIA_ROOT) / image_name
+                if settings.DEBUG and local_path.exists():
+                    return f"{settings.MEDIA_URL}{image_name}"
+                if self.image_url:
+                    return self.image_url
+                return self.image.url
+
+            if image_name.startswith('media/'):
+                cloud_name = getattr(settings, 'CLOUDINARY_CLOUD_NAME', '').strip()
+                if cloud_name:
+                    return f"https://res.cloudinary.com/{cloud_name}/image/upload/v1/{image_name}"
+                if self.image_url:
+                    return self.image_url
+
+            local_path = Path(settings.MEDIA_ROOT) / image_name
+            if settings.DEBUG and local_path.exists():
+                return self.image.url
+            if self.image_url:
+                return self.image_url
+            return self.image.url
+
+        return self.image_url or ''
 
     def __str__(self):
         return f"{self.name} ({self.unit})"

@@ -375,6 +375,20 @@
         .alert-warning { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
     </style>
     {% block extra_css %}{% endblock %}
+    <script>
+        function handleProductImageError(img) {
+            const fallback = img.dataset.fallbackUrl || '';
+            if (!img.dataset.fallbackTried && fallback && img.src !== fallback) {
+                img.dataset.fallbackTried = '1';
+                img.src = fallback;
+                return;
+            }
+            img.style.display = 'none';
+            if (img.nextElementSibling && img.nextElementSibling.classList.contains('img-fallback-icon')) {
+                img.nextElementSibling.style.display = 'flex';
+            }
+        }
+    </script>
 </head>
 <body>
     
@@ -629,9 +643,11 @@
             let html = '';
             cart.items.forEach(item => {
                 const prod = item.product;
-                const imgSrc = prod.image || prod.image_url;
+                const imgSrc = prod.display_image_url || prod.image || prod.image_url;
+                const fallbackUrl = (prod.image_url || '').replace(/"/g, '&quot;');
+                const safeName = (prod.name || '').replace(/"/g, '&quot;');
                 const imgDisplay = imgSrc
-                    ? `<img src="${imgSrc}" class="drawer-item-img" alt="${prod.name}">`
+                    ? `<img src="${imgSrc}" class="drawer-item-img" alt="${safeName}" data-fallback-url="${fallbackUrl}" onerror="handleProductImageError(this)"><div class="drawer-item-img img-fallback-icon" style="display: none;">📦</div>`
                     : `<div class="drawer-item-img">📦</div>`;
 
                 html += `

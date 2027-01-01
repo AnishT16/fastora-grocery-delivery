@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+import tempfile
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -13,6 +15,7 @@ from apps.delivery.models import DeliveryBatch, DeliveryPartner
 from apps.inventory.models import Inventory
 from apps.orders.models import Order
 from apps.products.models import Category, Product
+from apps.products.serializers import ProductSerializer
 
 
 class ProductCatalogAndStorefrontTests(TestCase):
@@ -61,6 +64,15 @@ class ProductCatalogAndStorefrontTests(TestCase):
         res_search = self.client.get('/search/?q=Milk')
         self.assertEqual(res_search.status_code, 200)
         self.assertContains(res_search, 'Fresh Farm Milk')
+        self.assertContains(res_search, 'https://example.com/milk.jpg')
+        self.assertContains(res_search, 'handleProductImageError(this)')
+
+        res_home = self.client.get('/')
+        self.assertContains(res_home, 'https://example.com/milk.jpg')
+        res_cat = self.client.get('/category/groceries/')
+        self.assertContains(res_cat, 'https://example.com/milk.jpg')
+        res_detail = self.client.get(f'/product/{self.milk.id}/')
+        self.assertContains(res_detail, 'https://example.com/milk.jpg')
 
     @override_settings(DEBUG=False)
     def test_seed_fastora_requires_seed_admin_password_when_debug_false(self):
@@ -90,3 +102,95 @@ class ProductCatalogAndStorefrontTests(TestCase):
         self.assertEqual(draft_batches.count(), 1)
         self.assertEqual(draft_batches.first().pooled_orders.count(), 2)
         self.assertEqual(Order.objects.filter(customer__username='demo_customer').count(), 2)
+
+    @override_settings(USE_CLOUDINARY_MEDIA=True, DEBUG=True)
+    def test_display_image_url_resolves_legacy_local_path_under_cloudinary(self):
+        with tempfile.TemporaryDirectory() as tmp_media:
+            local_file = Path(tmp_media) / 'products' / 'local-item.jpg'
+            local_file.parent.mkdir(parents=True, exist_ok=True)
+            local_file.write_bytes(b'fake-jpg')
+
+            with override_settings(MEDIA_ROOT=Path(tmp_media), MEDIA_URL='/media/'):
+                prod_with_file = Product.objects.create(
+                    category=self.groceries,
+                    name='Local File Item',
+                    unit='1 pc',
+                    image='products/local-item.jpg',
+                    image_url='https://example.com/local-fallback.jpg',
+                )
+                self.assertEqual(prod_with_file.display_image_url, '/media/products/local-item.jpg')
+
+                prod_missing_file = Product.objects.create(
+                    category=self.groceries,
+                    name='Missing File Item',
+                    unit='1 pc',
+                    image='products/does-not-exist.jpg',
+                    image_url='https://example.com/remote-fallback.jpg',
+                )
+                self.assertEqual(
+                    prod_missing_file.display_image_url,
+                    'https://example.com/remote-fallback.jpg',
+                )
+                serialized = ProductSerializer(prod_missing_file).data
+                self.assertEqual(serialized['display_image_url'], 'https://example.com/remote-fallback.jpg')
+                self.assertEqual(serialized['image'], 'https://example.com/remote-fallback.jpg')
+
+    @override_settings(USE_CLOUDINARY_MEDIA=False, CLOUDINARY_CLOUD_NAME='demo-cloud', DEBUG=False)
+    def test_display_image_url_resolves_cloudinary_id_and_ephemeral_fallback(self):
+        prod_cld = Product.objects.create(
+            category=self.groceries,
+            name='Cloudinary Public Id Item',
+            unit='1 pc',
+            image='media/products/sample_abc123',
+            image_url='https://example.com/cld-fallback.jpg',
+        )
+        self.assertEqual(
+            prod_cld.display_image_url,
+            'https://res.cloudinary.com/demo-cloud/image/upload/v1/media/products/sample_abc123',
+        )
+
+        with override_settings(CLOUDINARY_CLOUD_NAME=''):
+            self.assertEqual(prod_cld.display_image_url, 'https://example.com/cld-fallback.jpg')
+
+        prod_ephemeral = Product.objects.create(
+            category=self.groceries,
+            name='Ephemeral Disk Item',
+            unit='1 pc',
+            image='products/ephemeral-only.jpg',
+            image_url='https://example.com/ephemeral-fallback.jpg',
+        )
+        self.assertEqual(prod_ephemeral.display_image_url, 'https://example.com/ephemeral-fallback.jpg')
+
+    @override_settings(USE_CLOUDINARY_MEDIA=True)
+    @patch('apps.products.management.commands.seed_fastora.urllib.request.urlopen')
+    @patch('django.db.models.fields.files.FieldFile.save')
+    def test_seed_fastora_upgrades_legacy_local_image_when_cloudinary_enabled(self, mock_file_save, mock_urlopen):
+        mock_urlopen.return_value.__enter__.return_value.read.return_value = b'remote-jpg-bytes'
+        with tempfile.TemporaryDirectory() as tmp_media:
+            products_dir = Path(tmp_media) / 'products'
+            products_dir.mkdir(parents=True, exist_ok=True)
+            (products_dir / 'amul-taaza-homogenised-toned-milk.jpg').write_bytes(b'jpg-bytes')
+            (products_dir / 'tata-salt-vacuum-evaporated-iodised.jpg').write_bytes(b'jpg-bytes')
+
+            Product.objects.create(
+                category=self.groceries,
+                name='Amul Taaza Homogenised Toned Milk',
+                slug='amul-taaza-homogenised-toned-milk',
+                unit='1 L',
+                image='products/amul-taaza-homogenised-toned-milk.jpg',
+            )
+            Product.objects.create(
+                category=self.groceries,
+                name='Tata Salt Vacuum Evaporated Iodised',
+                slug='tata-salt-vacuum-evaporated-iodised',
+                unit='1 Kg',
+                image='media/products/tata-salt-vacuum-evaporated-iodised_lhcu1h',
+            )
+
+            with override_settings(MEDIA_ROOT=Path(tmp_media)):
+                with patch.dict(os.environ, {'SEED_ADMIN_PASSWORD': 'SeedAdmin@1234'}, clear=False):
+                    call_command('seed_fastora')
+
+            saved_filenames = [call.args[0] for call in mock_file_save.call_args_list]
+            self.assertIn('amul-taaza-homogenised-toned-milk.jpg', saved_filenames)
+            self.assertNotIn('tata-salt-vacuum-evaporated-iodised.jpg', saved_filenames)

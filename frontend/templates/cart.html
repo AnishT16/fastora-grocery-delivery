@@ -20,10 +20,11 @@
         <div style="background: white; border-radius: 18px; padding: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.04);">
             {% for item in cart.items.all %}
             <div style="display: flex; align-items: center; gap: 16px; padding: 16px 0; border-bottom: 1px solid #f2f2f2;">
-                {% if item.product.image %}
-                    <img src="{{ item.product.image.url }}" alt="{{ item.product.name }}" style="width: 65px; height: 65px; object-fit: contain; border-radius: 10px; background: #fafafa; padding: 4px;">
-                {% elif item.product.image_url %}
-                    <img src="{{ item.product.image_url }}" alt="{{ item.product.name }}" style="width: 65px; height: 65px; object-fit: contain; border-radius: 10px; background: #fafafa; padding: 4px;">
+                {% if item.product.display_image_url %}
+                    <img src="{{ item.product.display_image_url }}" alt="{{ item.product.name }}" data-fallback-url="{{ item.product.image_url|default:'' }}" onerror="handleProductImageError(this)" style="width: 65px; height: 65px; object-fit: contain; border-radius: 10px; background: #fafafa; padding: 4px;">
+                    <div class="img-fallback-icon" style="display: none; width: 65px; height: 65px; border-radius: 10px; background: #f0f4f8; align-items: center; justify-content: center; font-size: 26px;">
+                        {{ item.product.category.icon|default:'📦' }}
+                    </div>
                 {% else %}
                     <div style="width: 65px; height: 65px; border-radius: 10px; background: #f0f4f8; display: flex; align-items: center; justify-content: center; font-size: 26px;">
                         {{ item.product.category.icon|default:'📦' }}

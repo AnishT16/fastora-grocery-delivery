@@ -24,7 +24,22 @@ class InventorySerializer(serializers.ModelSerializer):
         ]
 
 
-class ProductSerializer(serializers.ModelSerializer):
+class ProductImageSerializerMixin:
+    """Resolve `display_image_url` and ensure `image` never emits a mismatched storage URL."""
+
+    def to_representation(self, instance):
+        ret = super().to_representation(instance)
+        resolved = instance.display_image_url
+        request = self.context.get('request') if hasattr(self, 'context') else None
+        if resolved and resolved.startswith('/') and request is not None:
+            resolved = request.build_absolute_uri(resolved)
+        ret['display_image_url'] = resolved
+        if instance.image and resolved and resolved != instance.image.url:
+            ret['image'] = resolved
+        return ret
+
+
+class ProductSerializer(ProductImageSerializerMixin, serializers.ModelSerializer):
     category = CategorySerializer(read_only=True)
     category_id = serializers.PrimaryKeyRelatedField(
         queryset=Category.objects.all(),
@@ -35,6 +50,7 @@ class ProductSerializer(serializers.ModelSerializer):
     quantity_available = serializers.SerializerMethodField()
     stock_status = serializers.SerializerMethodField()
     pack_size = serializers.CharField(source='unit', required=False)
+    display_image_url = serializers.CharField(read_only=True)
 
     class Meta:
         model = Product
@@ -49,6 +65,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'category_id',
             'image',
             'image_url',
+            'display_image_url',
             'is_active',
             'price',
             'quantity_available',
@@ -56,7 +73,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'created_at',
             'updated_at',
         ]
-        read_only_fields = ['id', 'slug', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'slug', 'display_image_url', 'created_at', 'updated_at']
 
     def get_price(self, obj):
         if hasattr(obj, 'inventory') and obj.inventory:

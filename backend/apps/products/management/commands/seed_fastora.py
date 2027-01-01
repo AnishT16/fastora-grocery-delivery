@@ -292,7 +292,7 @@ class Command(BaseCommand):
             local_filename = f"{prod.slug}.jpg"
             local_path = media_products_dir / local_filename
             if getattr(settings, 'USE_CLOUDINARY_MEDIA', False):
-                if not prod.image:
+                if not prod.image or not str(prod.image.name).startswith('media/'):
                     image_bytes = None
                     if local_path.exists():
                         image_bytes = local_path.read_bytes()
